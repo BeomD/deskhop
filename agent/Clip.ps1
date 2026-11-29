@@ -18,12 +18,13 @@
     끄기: 트레이 아이콘 우클릭 → 종료
 
     전역 단축키 (기본):
-        Ctrl+Alt+C   이 PC 의 클립보드를 상대에게 보낸다
-        Ctrl+Alt+V   상대의 클립보드를 이 PC 로 가져온다
+        Ctrl+Alt+Shift+C   이 PC 의 클립보드를 상대에게 보낸다
+        Ctrl+Alt+Shift+V   상대의 클립보드를 이 PC 로 가져온다
       바꾸려면 -CopyKey / -PasteKey, 끄려면 -NoHotkeys.
 
     진단:
         .\Clip.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
+        .\Clip.ps1 -ProbeHotkeys      # 이 PC 에서 비어 있는 단축키 조합 찾기
         .\Clip.ps1 -NoTray -Verbose   # 콘솔 모드로 동작 확인
 #>
 [CmdletBinding()]
@@ -50,14 +51,19 @@ param(
     # 전역 단축키를 쓰지 않는다
     [switch]$NoHotkeys,
 
-    # 단축키 조합. Ctrl+Shift+C/V 는 개발자 도구·터미널이 이미 쓰고 있어서
-    # 기본은 Ctrl+Alt+C/V 로 둔다. RegisterHotKey 는 수식키의 좌/우를 구분하지
-    # 못하므로 'Ctrl+Alt+C' 는 오른쪽 Ctrl/Alt 로도 동작한다.
-    [string]$CopyKey = 'Ctrl+Alt+C',
-    [string]$PasteKey = 'Ctrl+Alt+V',
+    # 단축키 조합. Ctrl+Shift+C/V 는 개발자 도구·터미널이 쓰고, Ctrl+Alt+C/V 는
+    # AltGr 과 겹친다. 수식키를 하나 더 얹으면 대부분의 앱과 부딪히지 않는다
+    # (앱은 자기가 정의한 조합이 '정확히' 일치할 때만 반응하므로).
+    # RegisterHotKey 는 수식키의 좌/우를 구분하지 못하므로 'Ctrl+Alt+Shift+C' 는
+    # 오른쪽 Ctrl/Alt/Shift 로도 동작한다.
+    [string]$CopyKey = 'Ctrl+Alt+Shift+C',
+    [string]$PasteKey = 'Ctrl+Alt+Shift+V',
 
     # 프레이밍/CRC 자체 검사만 수행하고 종료
     [switch]$SelfTest,
+
+    # 이 PC 에서 비어 있는 단축키 조합을 훑어보고 종료
+    [switch]$ProbeHotkeys,
 
     # ---- 설치/관리 (에이전트를 띄우지 않고 이것만 하고 끝난다) ----
 
@@ -1007,7 +1013,7 @@ function Remove-Tray {
 #  동기화를 꺼 둔 상태에서도 쓸 수 있다.
 # =============================================================================
 
-# 'Ctrl+Alt+C' → RegisterHotKey 인자. 수식키는 Ctrl/Alt/Shift/Win 만 지원한다.
+# 'Ctrl+Alt+Shift+C' → RegisterHotKey 인자. 수식키는 Ctrl/Alt/Shift/Win 만 지원한다.
 function ConvertTo-HotkeySpec {
     param([string]$Text)
 
@@ -1108,7 +1114,7 @@ function Initialize-Hotkeys {
     }
 }
 
-# Ctrl+Alt+C — 이 PC 의 클립보드를 상대에게 보낸다.
+# Ctrl+Alt+Shift+C — 이 PC 의 클립보드를 상대에게 보낸다.
 function Invoke-HotkeyCopy {
     Write-Log '단축키: 클립보드 보내기'
     if (-not $script:connected) {
@@ -1118,7 +1124,7 @@ function Invoke-HotkeyCopy {
     Poll-Clipboard -Force
 }
 
-# Ctrl+Alt+V — 상대의 클립보드를 이 PC 로 가져온다.
+# Ctrl+Alt+Shift+V — 상대의 클립보드를 이 PC 로 가져온다.
 function Invoke-HotkeyPaste {
     Write-Log '단축키: 클립보드 가져오기'
     if (-not $script:connected) {
@@ -1186,6 +1192,8 @@ function Invoke-SelfTest {
         if ($spec.Key -ne 0x43) { Write-Host 'FAIL: 단축키 주 키'; $ok = $false }
         if ($spec.Modifiers -ne 0x4006) { Write-Host 'FAIL: Ctrl+Shift 수식키'; $ok = $false }
         if ((ConvertTo-HotkeySpec 'Ctrl+Alt+C').Modifiers -ne 0x4003) { Write-Host 'FAIL: Ctrl+Alt 수식키'; $ok = $false }
+        if ((ConvertTo-HotkeySpec 'Ctrl+Alt+Shift+C').Modifiers -ne 0x4007) { Write-Host 'FAIL: Ctrl+Alt+Shift 수식키'; $ok = $false }
+        if ((ConvertTo-HotkeySpec 'Win+Alt+V').Modifiers -ne 0x4009) { Write-Host 'FAIL: Win+Alt 수식키'; $ok = $false }
         if ((ConvertTo-HotkeySpec 'Ctrl+Alt+F12').Key -ne 0x7B) { Write-Host 'FAIL: F12'; $ok = $false }
         $threw = $false
         try { [void](ConvertTo-HotkeySpec 'C') } catch { $threw = $true }
@@ -1199,12 +1207,77 @@ function Invoke-SelfTest {
     return 1
 }
 
+# 후보 조합을 하나씩 실제로 등록해 보고, 이 PC 에서 비어 있는지 확인한다.
+#
+# 한계를 분명히 해 둔다: 잡아낼 수 있는 건 RegisterHotKey 로 등록된 '전역'
+# 단축키뿐이다. 크롬 개발자 도구(Ctrl+Shift+C)나 터미널(Ctrl+Shift+C/V) 처럼
+# 그 앱이 포커스를 받았을 때만 도는 단축키는 전역 등록이 아니므로 여기서는
+# '비어 있음' 으로 나온다. 즉 이건 전역 선점 여부만 알려 주는 도구다.
+function Invoke-ProbeHotkeys {
+    Initialize-Native
+    Add-Type -AssemblyName System.Windows.Forms | Out-Null
+
+    $candidates = @(
+        'Ctrl+Alt+C', 'Ctrl+Alt+V'
+        'Ctrl+Alt+Shift+C', 'Ctrl+Alt+Shift+V'
+        'Win+Alt+C', 'Win+Alt+V'
+        'Ctrl+Alt+F9', 'Ctrl+Alt+F10', 'Ctrl+Alt+F11', 'Ctrl+Alt+F12'
+        'Ctrl+Shift+F9', 'Ctrl+Shift+F10'
+        'Ctrl+Alt+Insert'
+    )
+
+    $form = New-Object DeskHop.HotkeyForm
+    [void]$form.Handle
+
+    $rows = New-Object System.Collections.ArrayList
+    $id   = 100
+
+    foreach ($text in $candidates) {
+        $spec = $null
+        try { $spec = ConvertTo-HotkeySpec $text } catch { continue }
+
+        # id 를 바꿔 가며 하나씩 등록하고 바로 푼다. 등록에 성공했다는 것은
+        # 다른 프로세스가 그 조합을 갖고 있지 않다는 뜻이다.
+        $id++
+        $free = $false
+        try { $free = $form.Register($id, [uint32]$spec.Modifiers, [uint32]$spec.Key) } catch { $free = $false }
+        try { $form.UnregisterAll() } catch { }
+
+        [void]$rows.Add([pscustomobject]@{ Text = $spec.Text; Free = $free })
+    }
+
+    try { $form.Dispose() } catch { }
+
+    Write-Host '전역 단축키 후보 검사 (이 PC 기준)' -ForegroundColor Cyan
+    Write-Host ''
+    foreach ($r in $rows) {
+        if ($r.Free) { Write-Host ('  비어 있음   {0}' -f $r.Text) -ForegroundColor Green }
+        else         { Write-Host ('  선점됨      {0}' -f $r.Text) -ForegroundColor DarkYellow }
+    }
+
+    Write-Host ''
+    Write-Host '이 결과를 읽는 법' -ForegroundColor Yellow
+    Write-Host '  · "선점됨" 은 다른 프로그램이 RegisterHotKey 로 잡고 있다는 뜻입니다.'
+    Write-Host '    확실히 피해야 하는 조합입니다. (에이전트가 켜져 있으면 그 조합도 여기 뜹니다.)'
+    Write-Host '  · "비어 있음" 이 곧 안전은 아닙니다. 크롬 개발자 도구·터미널 같은'
+    Write-Host '    앱 내부 단축키는 전역 등록이 아니라 여기 걸리지 않습니다.'
+    Write-Host '  · 그래서 기본값은 수식키를 하나 더 얹은 Ctrl+Alt+Shift+C/V 입니다.'
+    Write-Host '    대부분의 앱은 자기가 정의한 수식키가 정확히 일치할 때만 반응하므로,'
+    Write-Host '    Ctrl+Shift+C 를 쓰는 앱은 Ctrl+Alt+Shift+C 에 반응하지 않습니다.'
+    Write-Host '    (Ctrl/Shift 를 개별로 검사하는 웹페이지 스크립트는 예외입니다.)'
+    return 0
+}
+
 # =============================================================================
 #  진입점
 # =============================================================================
 
 if ($SelfTest) {
     exit (Invoke-SelfTest)
+}
+
+if ($ProbeHotkeys) {
+    exit (Invoke-ProbeHotkeys)
 }
 
 # =============================================================================
@@ -1288,6 +1361,7 @@ if ($Status) {
             $c = ConvertTo-HotkeySpec $CopyKey
             $p = ConvertTo-HotkeySpec $PasteKey
             Write-Host ('단축키: {0} = 보내기 / {1} = 가져오기' -f $c.Text, $p.Text)
+            Write-Host '  (겹치는 조합을 찾으려면 -ProbeHotkeys)' -ForegroundColor DarkGray
         } catch {
             Write-Host ('단축키: 설정 오류 — {0}' -f $_.Exception.Message) -ForegroundColor Yellow
         }
@@ -1334,7 +1408,7 @@ if ($Install) {
     Write-Host '  · 시작 메뉴에서 "DeskHop" 을 검색해 실행하면 켜집니다.'
     Write-Host '  · 끄기는 트레이 아이콘 우클릭 → 종료.'
     Write-Host '  · 이 파일 하나로 전부 됩니다: -Install / (기본)실행 / -Status / -Uninstall'
-    Write-Host '  · 단축키: Ctrl+Alt+C = 이 PC 클립보드 보내기, Ctrl+Alt+V = 상대 클립보드 가져오기'
+    Write-Host '  · 단축키: Ctrl+Alt+Shift+C = 이 PC 클립보드 보내기, Ctrl+Alt+Shift+V = 상대 클립보드 가져오기'
     Write-Host ''
     Write-Host '참고' -ForegroundColor Yellow
     Write-Host '  · 켤 때 이미 복사되어 있던 내용은 상대에게 보내지 않습니다.'

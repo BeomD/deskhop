@@ -10,16 +10,16 @@
 
     이 파일 하나로 설치·실행·상태·제거를 모두 한다. PC 마다 이 파일만 있으면 된다.
 
-        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1             # 실행 (기본)
-        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1 -Install    # 시작 메뉴 등록 (PC 당 1회)
-        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1 -Status     # 실행 중인지 + 최근 로그
-        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1 -Uninstall  # 종료 + 바로가기 삭제
+        powershell -ExecutionPolicy Bypass -File .\Clip.ps1             # 실행 (기본)
+        powershell -ExecutionPolicy Bypass -File .\Clip.ps1 -Install    # 시작 메뉴 등록 (PC 당 1회)
+        powershell -ExecutionPolicy Bypass -File .\Clip.ps1 -Status     # 실행 중인지 + 최근 로그
+        powershell -ExecutionPolicy Bypass -File .\Clip.ps1 -Uninstall  # 종료 + 바로가기 삭제
 
     끄기: 트레이 아이콘 우클릭 → 종료
 
     진단:
-        .\DeskHopClip.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
-        .\DeskHopClip.ps1 -NoTray -Verbose   # 콘솔 모드로 동작 확인
+        .\Clip.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
+        .\Clip.ps1 -NoTray -Verbose   # 콘솔 모드로 동작 확인
 #>
 [CmdletBinding()]
 param(
@@ -946,12 +946,19 @@ function Test-AgentRunning {
 function Get-AgentProcess {
     # -Uninstall 전용. 명령줄에 이 파일 이름이 들어간 powershell.exe 를 찾되,
     # 지금 -Uninstall 을 돌리고 있는 자기 자신은 제외한다.
+    # 이름은 하드코딩하지 않고 이 파일의 실제 이름에서 얻는다(개명에 안전).
+    # 개명 전 이름으로 떠 있는 프로세스도 함께 잡는다.
+    $leaf = Split-Path -Leaf $PSCommandPath
+    $patterns = @('*\' + $leaf + '*', '*\DeskHopClip.ps1*')
+
     @(
         Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
             Where-Object {
-                $_.ProcessId -ne $PID -and
-                $_.CommandLine -and
-                $_.CommandLine -like '*DeskHopClip.ps1*'
+                if ($_.ProcessId -eq $PID -or -not $_.CommandLine) { return $false }
+                foreach ($pat in $patterns) {
+                    if ($_.CommandLine -like $pat) { return $true }
+                }
+                return $false
             }
     )
 }

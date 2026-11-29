@@ -30,16 +30,16 @@ DeskHop 보드의 UART 링크를 이용해 **두 PC 의 클립보드 텍스트�
 
 ## 설치
 
-파일은 **`DeskHopClip.ps1` 하나**입니다. 각 PC 에 이 파일만 복사하면 됩니다.
+파일은 **`Clip.ps1` 하나**입니다. 각 PC 에 이 파일만 복사하면 됩니다.
 
 ```powershell
 cd agent
 
 # PC 당 1회 — 시작 메뉴에 바로가기 등록 (바로가기는 이 파일 자신을 가리킨다)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\DeskHopClip.ps1 -Install
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Clip.ps1 -Install
 
 # 그 다음부터는 시작 메뉴의 "DeskHop 클립보드" 를 누르거나, 파일을 직접 실행
-powershell -NoProfile -ExecutionPolicy Bypass -File .\DeskHopClip.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Clip.ps1
 ```
 
 `-Install` 은 **PC 당 1회**입니다. 이후 일상 사용은 바로가기(또는 파일 실행)이고,
@@ -60,7 +60,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\DeskHopClip.ps1
 ## 켜기 / 끄기
 
 시작 메뉴에서 `DeskHop` 을 검색해 실행하면 **켜집니다**(작업 표시줄에 고정해 두면
-더 편합니다). 바로가기는 `powershell.exe -WindowStyle Hidden -File DeskHopClip.ps1`
+더 편합니다). 바로가기는 `powershell.exe -WindowStyle Hidden -File Clip.ps1`
 을 실행합니다. 이미 켜져 있으면 뮤텍스(`Local\DeskHopClipAgent`)로 감지해 조용히
 물러나므로, 같은 바로가기를 여러 번 눌러도 안전합니다.
 
@@ -71,8 +71,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\DeskHopClip.ps1
 **끌 때는 트레이 아이콘 우클릭 → 종료.**
 
 ```powershell
-powershell -File .\DeskHopClip.ps1 -Status           # 실행 중인지 + 최근 로그
-powershell -File .\DeskHopClip.ps1 -NoTray -Verbose  # 콘솔에서 상태 보며 진단
+powershell -File .\Clip.ps1 -Status           # 실행 중인지 + 최근 로그
+powershell -File .\Clip.ps1 -NoTray -Verbose  # 콘솔에서 상태 보며 진단
 ```
 
 종료는 정상 경로라서 상대편에 BYE 를 보내고, 상대 트레이는 곧바로 회색으로 바뀝니다.
@@ -80,8 +80,8 @@ powershell -File .\DeskHopClip.ps1 -NoTray -Verbose  # 콘솔에서 상태 보�
 제거:
 
 ```powershell
-powershell -File .\DeskHopClip.ps1 -Uninstall          # 종료 + 바로가기 삭제
-powershell -File .\DeskHopClip.ps1 -Uninstall -Purge   # 로그/설정까지 삭제
+powershell -File .\Clip.ps1 -Uninstall          # 종료 + 바로가기 삭제
+powershell -File .\Clip.ps1 -Uninstall -Purge   # 로그/설정까지 삭제
 ```
 
 `-Uninstall` 은 트레이 메뉴를 거치지 않고 프로세스를 정지시키므로, 그 경로에서만
@@ -114,7 +114,7 @@ BYE 없이 끝납니다(상대는 6초 뒤 회색). 평소에는 트레이 → �
 
 - 켠 뒤 **새로 복사한 내용**부터 공유됩니다.
 - 이미 복사해 둔 것을 보내려면 트레이 → **지금 클립보드 보내기**.
-- 켤 때부터 보내고 싶으면 `powershell -File .\DeskHopClip.ps1 -SendCurrent` 로 직접 실행하세요.
+- 켤 때부터 보내고 싶으면 `powershell -File .\Clip.ps1 -SendCurrent` 로 직접 실행하세요.
 
 같은 이유로 트레이에서 동기화를 다시 켤 때도 현재 클립보드를 밀어넣지 않습니다.
 
@@ -201,7 +201,7 @@ CRC32는 `type/flags/len/payload` 전체를 덮습니다(magic 제외). `3rd/Go/
 하드웨어 없이 프레이밍/CRC를 확인할 수 있습니다.
 
 ```powershell
-powershell -File .\DeskHopClip.ps1 -SelfTest
+powershell -File .\Clip.ps1 -SelfTest
 ```
 
 검사 항목: 빈 프레임 길이, 한글 UTF-8 왕복, 배너 잡음/손상 바이트 내성,
@@ -220,6 +220,6 @@ CRC 불일치 거부. 개발 중에는 추가로 Go 인코더와 300회 랜덤 �
 | "DeskHop 보드를 찾지 못했습니다" | `Transfer.exe`나 다른 시리얼 프로그램이 포트를 잡고 있지 않은지. 장치 관리자에서 COM 번호 확인 후 `-Port COM7`처럼 직접 지정 |
 | "포트 열기 실패: 액세스 거부" | 다른 프로그램이 그 포트를 점유 중 |
 | 클립보드가 안 넘어감 | 텍스트인지(파일/이미지 제외), 32 KB 이하인지. **켤 때 이미 복사해 둔 내용은 전송되지 않습니다** — 트레이 → [지금 클립보드 보내기] |
-| 종료가 안 됨 | 트레이 → 종료를 다시 눌러 보세요. 그래도 안 되면 작업 관리자에서 `DeskHopClip.ps1` 을 실행 중인 powershell.exe 를 끝내면 됩니다. |
+| 종료가 안 됨 | 트레이 → 종료를 다시 눌러 보세요. 그래도 안 되면 작업 관리자에서 `Clip.ps1` 을 실행 중인 powershell.exe 를 끝내면 됩니다. |
 
 로그를 보면 대부분 원인이 드러납니다. 트레이 → **로그 열기**.

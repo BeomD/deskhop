@@ -18,8 +18,8 @@
     끄기: 트레이 아이콘 우클릭 → 종료
 
     전역 단축키 (기본):
-        Ctrl+Shift+C   이 PC 의 클립보드를 상대에게 보낸다
-        Ctrl+Shift+V   상대의 클립보드를 이 PC 로 가져온다
+        Ctrl+Alt+C   이 PC 의 클립보드를 상대에게 보낸다
+        Ctrl+Alt+V   상대의 클립보드를 이 PC 로 가져온다
       바꾸려면 -CopyKey / -PasteKey, 끄려면 -NoHotkeys.
 
     진단:
@@ -50,10 +50,11 @@ param(
     # 전역 단축키를 쓰지 않는다
     [switch]$NoHotkeys,
 
-    # 단축키 조합. RegisterHotKey 는 좌/우 Shift 를 구분하지 못하므로
-    # 'Ctrl+Shift+C' 는 오른쪽 Shift 로도 동작한다.
-    [string]$CopyKey = 'Ctrl+Shift+C',
-    [string]$PasteKey = 'Ctrl+Shift+V',
+    # 단축키 조합. Ctrl+Shift+C/V 는 개발자 도구·터미널이 이미 쓰고 있어서
+    # 기본은 Ctrl+Alt+C/V 로 둔다. RegisterHotKey 는 수식키의 좌/우를 구분하지
+    # 못하므로 'Ctrl+Alt+C' 는 오른쪽 Ctrl/Alt 로도 동작한다.
+    [string]$CopyKey = 'Ctrl+Alt+C',
+    [string]$PasteKey = 'Ctrl+Alt+V',
 
     # 프레이밍/CRC 자체 검사만 수행하고 종료
     [switch]$SelfTest,
@@ -1006,7 +1007,7 @@ function Remove-Tray {
 #  동기화를 꺼 둔 상태에서도 쓸 수 있다.
 # =============================================================================
 
-# 'Ctrl+Shift+C' → RegisterHotKey 인자. 수식키는 Ctrl/Alt/Shift/Win 만 지원한다.
+# 'Ctrl+Alt+C' → RegisterHotKey 인자. 수식키는 Ctrl/Alt/Shift/Win 만 지원한다.
 function ConvertTo-HotkeySpec {
     param([string]$Text)
 
@@ -1107,7 +1108,7 @@ function Initialize-Hotkeys {
     }
 }
 
-# Ctrl+Shift+C — 이 PC 의 클립보드를 상대에게 보낸다.
+# Ctrl+Alt+C — 이 PC 의 클립보드를 상대에게 보낸다.
 function Invoke-HotkeyCopy {
     Write-Log '단축키: 클립보드 보내기'
     if (-not $script:connected) {
@@ -1117,7 +1118,7 @@ function Invoke-HotkeyCopy {
     Poll-Clipboard -Force
 }
 
-# Ctrl+Shift+V — 상대의 클립보드를 이 PC 로 가져온다.
+# Ctrl+Alt+V — 상대의 클립보드를 이 PC 로 가져온다.
 function Invoke-HotkeyPaste {
     Write-Log '단축키: 클립보드 가져오기'
     if (-not $script:connected) {
@@ -1183,7 +1184,8 @@ function Invoke-SelfTest {
     try {
         $spec = ConvertTo-HotkeySpec 'Ctrl+Shift+C'
         if ($spec.Key -ne 0x43) { Write-Host 'FAIL: 단축키 주 키'; $ok = $false }
-        if ($spec.Modifiers -ne 0x4006) { Write-Host 'FAIL: 단축키 수식키'; $ok = $false }
+        if ($spec.Modifiers -ne 0x4006) { Write-Host 'FAIL: Ctrl+Shift 수식키'; $ok = $false }
+        if ((ConvertTo-HotkeySpec 'Ctrl+Alt+C').Modifiers -ne 0x4003) { Write-Host 'FAIL: Ctrl+Alt 수식키'; $ok = $false }
         if ((ConvertTo-HotkeySpec 'Ctrl+Alt+F12').Key -ne 0x7B) { Write-Host 'FAIL: F12'; $ok = $false }
         $threw = $false
         try { [void](ConvertTo-HotkeySpec 'C') } catch { $threw = $true }
@@ -1332,7 +1334,7 @@ if ($Install) {
     Write-Host '  · 시작 메뉴에서 "DeskHop" 을 검색해 실행하면 켜집니다.'
     Write-Host '  · 끄기는 트레이 아이콘 우클릭 → 종료.'
     Write-Host '  · 이 파일 하나로 전부 됩니다: -Install / (기본)실행 / -Status / -Uninstall'
-    Write-Host '  · 단축키: Ctrl+Shift+C = 이 PC 클립보드 보내기, Ctrl+Shift+V = 상대 클립보드 가져오기'
+    Write-Host '  · 단축키: Ctrl+Alt+C = 이 PC 클립보드 보내기, Ctrl+Alt+V = 상대 클립보드 가져오기'
     Write-Host ''
     Write-Host '참고' -ForegroundColor Yellow
     Write-Host '  · 켤 때 이미 복사되어 있던 내용은 상대에게 보내지 않습니다.'

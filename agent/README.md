@@ -57,7 +57,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Clip.ps1
 | `-SelfTest` | 프레이밍/CRC 자체 검사 |
 | `-Port COM7`, `-MaxKb 64`, `-PollMs 250`, `-NoTray` | 실행 옵션 |
 | `-NoHotkeys` | 전역 단축키를 등록하지 않음 |
-| `-CopyKey Ctrl+Alt+C`, `-PasteKey Ctrl+Alt+V` | 단축키 조합 변경 (기본 `Ctrl+Shift+C` / `Ctrl+Shift+V`) |
+| `-CopyKey Ctrl+Shift+C`, `-PasteKey Ctrl+Shift+V` | 단축키 조합 변경 (기본 `Ctrl+Alt+C` / `Ctrl+Alt+V`) |
 
 ## 켜기 / 끄기
 
@@ -109,33 +109,38 @@ BYE 없이 끝납니다(상대는 6초 뒤 회색). 평소에는 트레이 → �
 
 | 단축키 | 하는 일 |
 |---|---|
-| `Ctrl+Shift+C` | 이 PC 의 클립보드를 **상대에게 보낸다** (트레이 → 지금 클립보드 보내기와 같음) |
-| `Ctrl+Shift+V` | 상대의 클립보드를 **이 PC 로 가져온다** (새 `CLIP_REQ` 프레임으로 요청) |
+| `Ctrl+Alt+C` | 이 PC 의 클립보드를 **상대에게 보낸다** (트레이 → 지금 클립보드 보내기와 같음) |
+| `Ctrl+Alt+V` | 상대의 클립보드를 **이 PC 로 가져온다** (새 `CLIP_REQ` 프레임으로 요청) |
 
 이건 **자동 동기화를 대체하는 게 아니라, 명시적으로 한 번 더 밀거나 당기는** 기능입니다.
 그래서 **동기화를 꺼 둔 상태에서도 동작합니다.** 쓸 만한 경우:
 
-- 상대가 켜지기 전에 복사해 둔 내용을 받아 오고 싶을 때 (`Ctrl+Shift+V`)
-- 자동 동기화가 꺼져 있거나, 상대 클립보드가 뭔가에 덮여 버렸을 때 (`Ctrl+Shift+C`)
+- 상대가 켜지기 전에 복사해 둔 내용을 받아 오고 싶을 때 (`Ctrl+Alt+V`)
+- 자동 동기화가 꺼져 있거나, 상대 클립보드가 뭔가에 덮여 버렸을 때 (`Ctrl+Alt+C`)
 - 켤 때 이미 있던 내용은 기본으로 전송되지 않으므로, 그걸 보낼 때
 
 바꾸려면 `-CopyKey` / `-PasteKey`, 끄려면 `-NoHotkeys` 또는 트레이의 **단축키 사용** 해제.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\Clip.ps1 -CopyKey Ctrl+Alt+C -PasteKey Ctrl+Alt+V
+powershell -ExecutionPolicy Bypass -File .\Clip.ps1 -CopyKey Ctrl+Shift+C -PasteKey Ctrl+Shift+V
 ```
+
+**기본값을 `Ctrl+Alt+C/V` 로 둔 이유:** `Ctrl+Shift+C` / `Ctrl+Shift+V` 는 이미 여러 앱이 쓰고
+있습니다 — 크롬·엣지 개발자 도구(`Ctrl+Shift+C` = 요소 검사), Windows Terminal / VS Code
+터미널(`Ctrl+Shift+C/V` = 복사/붙여넣기), VS Code(`Ctrl+Shift+V` = 마크다운 미리보기).
+전역 단축키는 **키를 앱에 넘기지 않고 가로채므로**, 그 조합을 쓰면 에이전트가 켜져 있는 동안
+해당 앱들의 단축키가 죽습니다.
 
 ### 알아 둘 제약
 
-- **`Ctrl+Shift+C` / `Ctrl+Shift+V` 는 여러 앱이 이미 쓰고 있습니다.** 크롬·엣지 개발자 도구
-  (`Ctrl+Shift+C` = 요소 검사), Windows Terminal / VS Code 터미널(`Ctrl+Shift+C/V` = 복사/붙여넣기),
-  VS Code(`Ctrl+Shift+V` = 마크다운 미리보기) 등입니다. 전역 단축키는 **키를 앱에 넘기지 않고
-  가로채므로**, 이 에이전트가 켜져 있는 동안 그 앱들의 단축키는 동작하지 않습니다.
-  개발 도구를 쓴다면 `-CopyKey Ctrl+Alt+C -PasteKey Ctrl+Alt+V` 로 바꾸거나 트레이에서 끄세요.
-- **좌/우 Shift 를 구분하지 못합니다.** `RegisterHotKey` 는 수식키를 Ctrl/Alt/Shift/Win 단위로만
-  받기 때문에, `Ctrl+Shift+C` 는 **오른쪽 Shift 로도** 동작합니다. 왼쪽만 원한다면 로우 레벨
-  키보드 훅을 써야 하는데, 그건 훅 지연·백신 오탐 문제가 있어 넣지 않았습니다.
-- **양쪽 PC 가 같은 버전이어야 합니다.** `Ctrl+Shift+V` 는 새 프레임 타입(`0x21`)을 쓰므로,
+- **수식키의 좌/우를 구분하지 못합니다.** `RegisterHotKey` 의 수식키는 `Ctrl`/`Alt`/`Shift`/`Win`
+  단위뿐이라, **왼쪽 Ctrl+Alt+C 로 등록해도 오른쪽 Ctrl/Alt 로도 똑같이 동작합니다.**
+  "Left Ctrl + Left Alt + C" 처럼 좌/우를 지정하는 건 이 API 로는 불가능하고, 로우 레벨 키보드
+  훅(`WH_KEYBOARD_LL`)을 써야 합니다. 그건 훅 지연·백신 오탐 문제가 있어 넣지 않았습니다.
+- **`Ctrl+Alt+글자` 는 AltGr 과 같은 조합입니다.** 유럽권 자판(폴란드어·독일어 등)에서는
+  `Ctrl+Alt+C` 가 문자를 입력하는 조합이라, 그 자판을 쓰신다면 해당 문자가 입력되지 않습니다
+  (키를 가로채기 때문). 한국어/미국 자판에서는 문제되지 않습니다.
+- **양쪽 PC 가 같은 버전이어야 합니다.** `Ctrl+Alt+V` 는 새 프레임 타입(`0x21`)을 쓰므로,
   예전 버전이 켜져 있으면 "알 수 없는 프레임 타입" 으로 무시됩니다(자동 동기화는 그대로 동작).
 - 등록에 실패하면(다른 프로그램이 이미 선점) 시작할 때 알림이 뜨고 로그에 남습니다.
   그때는 조합을 바꾸거나 `-NoHotkeys` 로 실행하세요.
@@ -233,7 +238,7 @@ CRC32는 `type/flags/len/payload` 전체를 덮습니다(magic 제외). `3rd/Go/
 | **지연** | 켠 직후 첫 연결까지 대략 1~2초(PowerShell 기동 + C# 로드 + 포트 탐색), 이후 클립보드 반영은 0.3~0.6초. |
 | **양쪽 필수** | 한쪽만 켜면 상대가 없어 아무 일도 일어나지 않습니다(트레이가 회색, 시작 시 알림). |
 | **PowerShell 5.1** | `pwsh`(7+)에서는 동작하지 않습니다. |
-| **단축키 가로채기** | 전역 단축키는 키를 앱에 넘기지 않습니다. `Ctrl+Shift+C/V` 를 쓰는 앱(개발자 도구, 터미널 등)의 단축키는 에이전트가 켜져 있는 동안 동작하지 않습니다. 조합을 바꾸거나 `-NoHotkeys` 로 끄세요. |
+| **단축키 가로채기** | 전역 단축키는 키를 앱에 넘기지 않습니다. 같은 조합을 쓰는 앱(개발자 도구, 터미널 등)의 단축키는 에이전트가 켜져 있는 동안 동작하지 않습니다. 조합을 바꾸거나 `-NoHotkeys` 로 끄세요. |
 
 ---
 

@@ -8,12 +8,13 @@
     기존 Transfer.exe(Go)와는 별개의 프로그램이며, 동시에 실행할 수 없습니다.
     COM 포트를 배타 점유하기 때문입니다(자세한 내용은 README.md).
 
-    보통은 직접 실행하지 않는다. 켜기/끄기는 토글 스크립트를 쓴다:
-        wscript .\DeskHopClip.vbs                                  # 켜짐/꺼짐 토글
-        powershell -File .\DeskHopClipToggle.ps1 -Action Stop      # 끄기
+    실행(창 없이):
+        wscript .\DeskHopClip.vbs
 
-    직접 실행:
+    직접 실행(콘솔이 보임):
         powershell -NoProfile -ExecutionPolicy Bypass -File .\DeskHopClipAgent.ps1
+
+    끄기: 트레이 아이콘 우클릭 → 종료
 
     진단:
         .\DeskHopClipAgent.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
@@ -77,7 +78,6 @@ $script:myOrigin      = [byte]1    # 에코 루프 방지용 송신자 ID
 $script:connected     = $false
 $script:syncEnabled   = $true
 $script:quit          = $false
-$script:quitEvent     = $null      # 외부(토글)에서 정상 종료를 요청하는 이벤트
 $script:reenumerate   = $false
 $script:lastText      = $null      # 마지막으로 관찰/적용한 클립보드 텍스트
 $script:lastCore      = $null      # 위 값의 꼬리 개행 제거본(비교 전용)
@@ -924,19 +924,6 @@ try {
 
     if (-not $NoTray) { Initialize-Tray }
 
-    # 외부(DeskHopClipToggle)에서 정상 종료를 요청할 수 있게 해 둔다.
-    # 같은 이름의 이벤트가 살아 있으면 즉시 종료되는 일이 없도록 Reset() 한다.
-    try {
-        $script:quitEvent = New-Object System.Threading.EventWaitHandle -ArgumentList @(
-            $false,
-            [System.Threading.EventResetMode]::ManualReset,
-            'Local\DeskHopClipQuit'
-        )
-        $script:quitEvent.Reset()
-    } catch {
-        Write-Log "종료 이벤트 생성 실패(토글 종료 불가): $($_.Exception.Message)"
-    }
-
     # 켜자마자 상대 클립보드를 덮어쓰지 않도록, 시작 시점 내용은 전송 대상에서 제외한다.
     if (-not $SendCurrent) {
         Set-ClipboardBaseline
@@ -955,12 +942,6 @@ try {
     $rxBuffer      = New-Object byte[] 65536
 
     while (-not $script:quit) {
-
-        # 외부 종료 요청(토글) 확인
-        if ($null -ne $script:quitEvent -and $script:quitEvent.WaitOne(0)) {
-            Write-Log '외부 종료 요청을 받았습니다'
-            break
-        }
 
         # 트레이 메뉴/아이콘 메시지 처리 (창이 없으므로 직접 펌프한다)
         if (-not $NoTray) {

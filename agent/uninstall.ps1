@@ -2,8 +2,12 @@
 <#
     DeskHop 클립보드 에이전트 — 제거
 
-    실행 중인 에이전트를 정상 종료시키고, 만든 바로가기를 모두 지운다.
+    실행 중인 에이전트를 종료하고, 만든 바로가기를 모두 지운다.
     로그/설정 파일은 남긴다(-Purge 로 함께 삭제).
+
+    종료는 트레이 메뉴를 거치지 않고 프로세스를 정지시키는 방식이라
+    상대편은 BYE 를 받지 못하고 6초 뒤에 회색으로 바뀐다.
+    평소 끌 때는 트레이 아이콘 우클릭 → 종료를 쓰면 즉시 반영된다.
 #>
 [CmdletBinding()]
 param(
@@ -13,14 +17,23 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$here   = Split-Path -Parent $MyInvocation.MyCommand.Path
-$toggle = Join-Path $here 'DeskHopClipToggle.ps1'
+# ---- 실행 중인 에이전트 종료 ----
+$running = @(
+    Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine -like '*DeskHopClipAgent.ps1*' }
+)
 
-# ---- 실행 중인 에이전트 종료 (토글 스크립트에 위임) ----
-if (Test-Path -LiteralPath $toggle) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $toggle -Action Stop
+if ($running.Count -eq 0) {
+    Write-Host '실행 중인 에이전트가 없습니다.'
 } else {
-    Write-Host 'DeskHopClipToggle.ps1 이 없어 종료 단계를 건너뜁니다.' -ForegroundColor Yellow
+    foreach ($proc in $running) {
+        try {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
+            Write-Host "종료: PID $($proc.ProcessId)" -ForegroundColor Green
+        } catch {
+            Write-Host "종료 실패: PID $($proc.ProcessId) — $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
 }
 
 # ---- 바로가기 제거 ----

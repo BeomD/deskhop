@@ -3,7 +3,8 @@
     DeskHop 클립보드 에이전트 — 설치
 
     기본 동작(권장): 시작 메뉴에 'DeskHop 클립보드' 바로가기를 만든다.
-    이 바로가기를 누를 때마다 켜짐/꺼짐이 바뀐다. 자동 실행은 하지 않는다.
+    이 바로가기를 누르면 에이전트가 켜진다(이미 켜져 있으면 아무 일도 하지 않는다).
+    끌 때는 트레이 아이콘 우클릭 → 종료. 자동 실행은 하지 않는다.
 
     사용:
         powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -32,9 +33,8 @@ $ErrorActionPreference = 'Stop'
 $here        = Split-Path -Parent $MyInvocation.MyCommand.Path
 $agentScript = Join-Path $here 'DeskHopClipAgent.ps1'
 $launcher    = Join-Path $here 'DeskHopClip.vbs'
-$toggle      = Join-Path $here 'DeskHopClipToggle.ps1'
 
-foreach ($f in @($agentScript, $launcher, $toggle)) {
+foreach ($f in @($agentScript, $launcher)) {
     if (-not (Test-Path -LiteralPath $f)) {
         throw "필요한 파일이 없습니다: $f"
     }
@@ -66,14 +66,14 @@ function New-LauncherShortcut {
 # ---- 시작 메뉴 (검색으로 바로 실행 가능) ----
 $programsDir = [Environment]::GetFolderPath('Programs')
 $startMenuLnk = Join-Path $programsDir 'DeskHop 클립보드.lnk'
-New-LauncherShortcut -Path $startMenuLnk -Description 'DeskHop 클립보드 공유 켜기/끄기'
+New-LauncherShortcut -Path $startMenuLnk -Description 'DeskHop 클립보드 공유 켜기'
 Write-Host "시작 메뉴 등록: $startMenuLnk" -ForegroundColor Green
 
 # ---- 바탕화면 (선택) ----
 if ($Desktop) {
     $desktopDir = [Environment]::GetFolderPath('Desktop')
     $desktopLnk = Join-Path $desktopDir 'DeskHop 클립보드.lnk'
-    New-LauncherShortcut -Path $desktopLnk -Description 'DeskHop 클립보드 공유 켜기/끄기'
+    New-LauncherShortcut -Path $desktopLnk -Description 'DeskHop 클립보드 공유 켜기'
     Write-Host "바탕화면 등록: $desktopLnk" -ForegroundColor Green
 }
 
@@ -89,16 +89,17 @@ if ($Autostart) {
 # ---- 즉시 실행 ----
 if ($StartNow) {
     Write-Host '지금 켭니다...'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $toggle -Action Start
+    & $wscript $launcher
 }
 
 Write-Host ''
 Write-Host '사용법' -ForegroundColor Cyan
-Write-Host '  · 시작 메뉴에서 "DeskHop" 을 검색해 실행하면 켜짐/꺼짐이 바뀝니다.'
+Write-Host '  · 시작 메뉴에서 "DeskHop" 을 검색해 실행하면 켜집니다.'
+Write-Host '  · 끄기는 트레이 아이콘 우클릭 → 종료.'
 Write-Host '  · 작업 표시줄에 고정해 두면 더 편합니다 (우클릭 → 작업 표시줄에 고정).'
 Write-Host ''
 Write-Host '참고' -ForegroundColor Yellow
 Write-Host '  · 켤 때 이미 복사되어 있던 내용은 상대에게 보내지 않습니다.'
 Write-Host '    그 내용을 보내려면 트레이 → [지금 클립보드 보내기].'
 Write-Host '  · 이 에이전트가 켜져 있는 동안에는 Transfer.exe 가 같은 COM 포트를'
-Write-Host '    열 수 없습니다. 파일 전송 전에 한 번 꺼 주세요.'
+Write-Host '    열 수 없습니다. 파일 전송 전에 트레이에서 종료해 주세요.'

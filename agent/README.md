@@ -3,8 +3,8 @@
 DeskHop 보드의 UART 링크를 이용해 **두 PC 의 클립보드 텍스트를 공유**하는
 트레이 상주 에이전트입니다. 창이 없고, 트레이 아이콘으로만 조작합니다.
 
-**필요할 때만 켜고 끕니다.** 로그온 자동 실행은 기본으로 하지 않습니다.
-바로가기 하나로 켜짐/꺼짐이 토글됩니다.
+**필요할 때만 켭니다.** 로그온 자동 실행은 기본으로 하지 않습니다.
+바로가기를 누르면 켜지고, 끌 때는 트레이에서 종료합니다.
 
 기존 `Transfer.exe`(Go)와는 **별개의 프로그램**입니다. 파일을 전송하지 않고
 클립보드만 다루며, 두 프로그램은 **동시에 실행할 수 없습니다**(아래 "한계").
@@ -46,24 +46,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 ## 켜기 / 끄기
 
-시작 메뉴에서 `DeskHop` 을 검색해 실행하면 **누를 때마다 켜짐/꺼짐이 바뀝니다**
-(작업 표시줄에 고정해 두면 더 편합니다). 내부적으로는 `DeskHopClip.vbs` →
-`DeskHopClipToggle.ps1` 이 실행됩니다.
+시작 메뉴에서 `DeskHop` 을 검색해 실행하면 **켜집니다**(작업 표시줄에 고정해 두면
+더 편합니다). `DeskHopClip.vbs` 가 `DeskHopClipAgent.ps1` 을 창 없이 띄웁니다.
+이미 켜져 있으면 뮤텍스(`Local\DeskHopClipAgent`)로 감지해 조용히 물러나므로,
+같은 바로가기를 여러 번 눌러도 안전합니다.
+
+**끌 때는 트레이 아이콘 우클릭 → 종료.**
 
 ```powershell
-# 직접 제어할 때
-powershell -File .\DeskHopClipToggle.ps1              # 토글
-powershell -File .\DeskHopClipToggle.ps1 -Action Stop # 끄기
-powershell -File .\DeskHopClipToggle.ps1 -Action Status
-
 # 콘솔에서 상태를 보며 진단
 powershell -File .\DeskHopClipAgent.ps1 -NoTray -Verbose
 ```
 
-끄기는 프로세스를 죽이지 않고 **명명된 이벤트로 정상 종료**를 요청합니다
-(`Local\DeskHopClipQuit`). 6초 안에 응답이 없을 때만 강제 종료로 넘어갑니다.
-실행 여부는 `Local\DeskHopClipAgent` 뮤텍스로 판별하므로 프로세스 목록을
-뒤지지 않습니다.
+종료는 정상 경로라서 상대편에 BYE 를 보내고, 상대 트레이는 곧바로 회색으로 바뀝니다.
 
 제거:
 
@@ -99,7 +94,7 @@ powershell -File .\uninstall.ps1 -Purge   # 로그/설정까지 삭제
 
 - 켠 뒤 **새로 복사한 내용**부터 공유됩니다.
 - 이미 복사해 둔 것을 보내려면 트레이 → **지금 클립보드 보내기**.
-- 켤 때부터 보내고 싶으면 `DeskHopClipToggle.ps1 -SendCurrent` 로 시작하세요.
+- 켤 때부터 보내고 싶으면 `powershell -File .\DeskHopClipAgent.ps1 -SendCurrent` 로 직접 실행하세요.
 
 같은 이유로 트레이에서 동기화를 다시 켤 때도 현재 클립보드를 밀어넣지 않습니다.
 
@@ -130,7 +125,7 @@ CRC32는 `type/flags/len/payload` 전체를 덮습니다(magic 제외). `3rd/Go/
 않습니다. 그래서 `FILE_META`/`CHUNK` 같은 파일 전송 코드를 **구현할 필요가
 없습니다.**
 
-`BYE`가 없으면 상대는 6초 타임아웃이 지나야 회색으로 바뀝니다. 자주 켜고 끄는
+`BYE`가 없으면 상대는 6초 타임아웃이 지나야 회색으로 바뀝니다. 켤 때마다 껐다 켜는
 사용 방식에서는 이 6초가 눈에 띄어서 넣었습니다.
 
 ### 3. 포트 자동 탐색
@@ -172,7 +167,7 @@ CRC32는 `type/flags/len/payload` 전체를 덮습니다(magic 제외). `3rd/Go/
 
 | 항목 | 내용 |
 |---|---|
-| **COM 포트 독점** | `openCDC`가 `dwShareMode = 0`으로 열기 때문에, 이 에이전트가 켜져 있으면 **`Transfer.exe`(Go)가 같은 포트를 열 수 없습니다.** 파일 전송 전에 토글로 한 번 꺼 주세요. |
+| **COM 포트 독점** | `openCDC`가 `dwShareMode = 0`으로 열기 때문에, 이 에이전트가 켜져 있으면 **`Transfer.exe`(Go)가 같은 포트를 열 수 없습니다.** 파일 전송 전에 트레이에서 종료해 주세요. |
 | **텍스트만** | 파일(`CF_HDROP`)과 이미지(`CF_DIB`)는 동기화하지 않습니다. 이미지는 UART 대역을 KVM 입력과 공유하므로 마우스가 끊깁니다. |
 | **크기 상한** | 32 KB(UTF-8 기준). 초과분은 전송하지 않고 트레이 알림만 띄웁니다. `-MaxKb`로 조정 가능. |
 | **지연** | 켠 직후 첫 연결까지 대략 1~2초(PowerShell 기동 + C# 로드 + 포트 탐색), 이후 클립보드 반영은 0.3~0.6초. |
@@ -205,6 +200,6 @@ CRC 불일치 거부. 개발 중에는 추가로 Go 인코더와 300회 랜덤 �
 | "DeskHop 보드를 찾지 못했습니다" | `Transfer.exe`나 다른 시리얼 프로그램이 포트를 잡고 있지 않은지. 장치 관리자에서 COM 번호 확인 후 `-Port COM7`처럼 직접 지정 |
 | "포트 열기 실패: 액세스 거부" | 다른 프로그램이 그 포트를 점유 중 |
 | 클립보드가 안 넘어감 | 텍스트인지(파일/이미지 제외), 32 KB 이하인지. **켤 때 이미 복사해 둔 내용은 전송되지 않습니다** — 트레이 → [지금 클립보드 보내기] |
-| 끄기가 안 됨 | 6초 뒤 강제 종료로 넘어갑니다. 반복되면 로그 확인 |
+| 종료가 안 됨 | 트레이 → 종료를 다시 눌러 보세요. 그래도 안 되면 작업 관리자에서 `DeskHopClipAgent.ps1` 을 실행 중인 powershell.exe 를 끝내면 됩니다. |
 
 로그를 보면 대부분 원인이 드러납니다. 트레이 → **로그 열기**.

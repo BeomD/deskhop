@@ -17,6 +17,11 @@
 
     끄기: 트레이 아이콘 우클릭 → 종료
 
+    전역 단축키 (기본):
+        Ctrl+Shift+C   이 PC 의 클립보드를 상대에게 보낸다
+        Ctrl+Shift+V   상대의 클립보드를 이 PC 로 가져온다
+      바꾸려면 -CopyKey / -PasteKey, 끄려면 -NoHotkeys.
+
     진단:
         .\Clip.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
         .\Clip.ps1 -NoTray -Verbose   # 콘솔 모드로 동작 확인
@@ -41,6 +46,14 @@ param(
 
     # 트레이 없이 콘솔에서만 동작
     [switch]$NoTray,
+
+    # 전역 단축키를 쓰지 않는다
+    [switch]$NoHotkeys,
+
+    # 단축키 조합. RegisterHotKey 는 좌/우 Shift 를 구분하지 못하므로
+    # 'Ctrl+Shift+C' 는 오른쪽 Shift 로도 동작한다.
+    [string]$CopyKey = 'Ctrl+Shift+C',
+    [string]$PasteKey = 'Ctrl+Shift+V',
 
     # 프레이밍/CRC 자체 검사만 수행하고 종료
     [switch]$SelfTest,
@@ -79,6 +92,7 @@ $script:TUN_HELLO     = [byte]0x01
 $script:TUN_HELLO_ACK = [byte]0x02
 $script:TUN_BYE       = [byte]0x03   # 정상 종료 통보(상대 즉시 회색 전환)
 $script:TUN_CLIP_TEXT = [byte]0x20   # 이 에이전트가 정의한 타입(Go 앱에는 없음)
+$script:TUN_CLIP_REQ  = [byte]0x21   # '지금 클립보드 보내줘' 요청(단축키/수동)
 
 $script:ROLE_UNKNOWN = [byte]0xFF
 $script:ROLE_A       = [byte]0
@@ -110,6 +124,15 @@ $script:icons         = @{}
 $script:ni            = $null
 $script:statusItem    = $null
 $script:syncItem      = $null
+$script:hk            = $null      # DeskHop.HotkeyForm (숨김 창. WM_HOTKEY 수신)
+$script:hkCopySpec    = $null
+$script:hkPasteSpec   = $null
+$script:hkEnabled     = $false
+$script:hkItem        = $null
+$script:hkSuppress    = $false
+$script:hkError       = ''
+$script:pendingPull   = $false     # 단축키 '가져오기' 로 요청하고 응답을 기다리는 중
+$script:pullDeadline  = [DateTime]::MinValue
 
 $script:HeartbeatMs   = 2000       # HELLO 주기
 $script:PeerTimeoutMs = 6000       # 이 시간 동안 피어가 조용하면 끊김으로 간주
@@ -122,6 +145,8 @@ $script:PeerTimeoutMs = 6000       # 이 시간 동안 피어가 조용하면 �
 $script:CSharpSource = @'
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 namespace DeskHop
 {
@@ -246,8 +271,72 @@ namespace DeskHop
             }
         }
     }
+
+    // 전역 단축키(RegisterHotKey)용 숨김 창.
+    // RegisterHotKey 는 창 핸들을 요구하고, WM_HOTKEY 는 그 창의 WndProc 으로 온다.
+    // 화면에 띄우지 않고 핸들만 만든다(Show 호출 없음).
+    public sealed class HotkeyForm : Form
+    {
+        public const int WM_HOTKEY = 0x0312;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        readonly List<int> ids = new List<int>();
+
+        // WM_HOTKEY 가 오면 등록한 id 를 여기에 적어 둔다. PowerShell 이 메시지 루프에서
+        // TakePending() 으로 읽어 간다. 같은 스레드에서만 만지므로 잠금이 필요 없다.
+        public int Pending;
+
+        public HotkeyForm()
+        {
+            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.None;
+            WindowState = FormWindowState.Minimized;
+        }
+
+        public bool Register(int id, uint modifiers, uint vk)
+        {
+            if (!RegisterHotKey(Handle, id, modifiers, vk)) return false;
+            ids.Add(id);
+            return true;
+        }
+
+        public void UnregisterAll()
+        {
+            foreach (int id in ids.ToArray())
+            {
+                try { UnregisterHotKey(Handle, id); } catch { }
+            }
+            ids.Clear();
+        }
+
+        public int TakePending()
+        {
+            int v = Pending;
+            Pending = 0;
+            return v;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY)
+            {
+                Pending = m.WParam.ToInt32();
+                return;
+            }
+            base.WndProc(ref m);
+        }
+    }
 }
 '@
+
+# HotkeyForm 이 WinForms 를 쓰므로 컴파일 참조에 넣는다.
+# (PS 5.1 은 -ReferencedAssemblies 를 주면 기본 참조를 자동으로 넣지 않는다)
+$script:CSharpRefs = @('System.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll')
 
 function Initialize-Native {
     if ('DeskHop.Codec' -as [type]) { return }
@@ -284,7 +373,7 @@ function Initialize-Native {
         $tmp = $dll + '.tmp'
         try {
             if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-            Add-Type -TypeDefinition $script:CSharpSource -Language CSharp -OutputAssembly $tmp -ErrorAction Stop
+            Add-Type -TypeDefinition $script:CSharpSource -Language CSharp -OutputAssembly $tmp -ReferencedAssemblies $script:CSharpRefs -ErrorAction Stop
             Move-Item -LiteralPath $tmp -Destination $dll -Force -ErrorAction Stop
             Add-Type -Path $dll -ErrorAction Stop
 
@@ -305,7 +394,7 @@ function Initialize-Native {
     # 마지막 수단: 메모리에서 컴파일.
     # 위 단계에서 타입이 이미 올라왔다면 다시 컴파일하면 오류가 난다.
     if ('DeskHop.Codec' -as [type]) { return }
-    Add-Type -TypeDefinition $script:CSharpSource -Language CSharp -ErrorAction Stop
+    Add-Type -TypeDefinition $script:CSharpSource -Language CSharp -ReferencedAssemblies $script:CSharpRefs -ErrorAction Stop
 }
 
 # =============================================================================
@@ -453,9 +542,13 @@ function Set-ClipboardBaseline {
 }
 
 function Apply-RemoteText {
-    param([string]$Text)
+    param(
+        [string]$Text,
+        # 단축키로 요청한 응답은 동기화를 꺼 둔 상태에서도 적용한다.
+        [switch]$Force
+    )
 
-    if (-not $script:syncEnabled) { return }
+    if (-not $script:syncEnabled -and -not $Force) { return }
 
     # 이미 같은 내용이면 클립보드를 건드리지 않는다.
     # 이것이 에코 루프를 결정적으로 끊는 지점이다(개행 특성과 무관).
@@ -481,7 +574,8 @@ function Apply-RemoteText {
 function Poll-Clipboard {
     param([switch]$Force)
 
-    if (-not $script:syncEnabled) { return }
+    # -Force 는 수동 전송(트레이 메뉴/단축키)이라 동기화 스위치와 무관하게 동작한다.
+    if (-not $script:syncEnabled -and -not $Force) { return }
 
     $text = $null
     try {
@@ -553,6 +647,19 @@ function Handle-Frame {
         return
     }
 
+    if ($type -eq $script:TUN_CLIP_REQ) {
+        # 상대가 '지금 클립보드 보내줘' 라고 명시적으로 요청했다(단축키/수동).
+        # 내 동기화 스위치와 무관하게 응답한다 — 요청은 상대가 직접 한 것이다.
+        if ($payload.Length -ge 1 -and $payload[0] -eq $script:myOrigin) { return }   # 내 요청의 에코
+
+        $text = ''
+        try { $text = Get-Clipboard -Raw -ErrorAction Stop } catch { }
+        if ($null -eq $text) { $text = '' }
+        Write-Log '상대의 클립보드 요청에 응답'
+        Send-ClipText -Text $text
+        return
+    }
+
     if ($type -eq $script:TUN_CLIP_TEXT) {
         if ($payload.Length -lt 5) { return }
         if ($payload[0] -eq $script:myOrigin) { return }   # 내가 보낸 것의 에코
@@ -562,10 +669,18 @@ function Handle-Frame {
             Write-Log "CLIP_TEXT 길이 불일치 (len=$len, payload=$($payload.Length))"
             return
         }
-        if ($len -eq 0) { return }
+
+        # 단축키 '가져오기' 로 요청한 응답이면 대기 상태를 푼다.
+        $pull = $script:pendingPull
+        $script:pendingPull = $false
+
+        if ($len -eq 0) {
+            if ($pull) { Show-Balloon '상대 클립보드가 비어 있습니다.' }
+            return
+        }
 
         $text = [System.Text.Encoding]::UTF8.GetString($payload, 5, $len)
-        Apply-RemoteText -Text $text
+        Apply-RemoteText -Text $text -Force:$pull
         return
     }
 
@@ -806,6 +921,29 @@ function Initialize-Tray {
     })
     [void]$menu.Items.Add($sendItem)
 
+    # 단축키 등록/해제. -NoHotkeys 로 시작했으면 폼이 없으므로 항목을 비활성으로 둔다.
+    $script:hkItem = New-Object System.Windows.Forms.ToolStripMenuItem
+    $script:hkItem.CheckOnClick = $true
+    if ($null -ne $script:hk) {
+        $script:hkItem.Text = '단축키 사용 ({0} / {1})' -f $script:hkCopySpec.Text, $script:hkPasteSpec.Text
+        $script:hkItem.Checked = $script:hkEnabled
+        $script:hkItem.add_CheckedChanged({
+            if ($script:hkSuppress) { return }
+            $script:hkSuppress = $true
+            try {
+                if (-not (Update-HotkeyRegistration -Enabled $script:hkItem.Checked)) {
+                    if ($script:hkItem.Checked) { $script:hkItem.Checked = $false }
+                }
+            } finally {
+                $script:hkSuppress = $false
+            }
+        })
+    } else {
+        $script:hkItem.Text = '단축키 (사용 안 함)'
+        $script:hkItem.Enabled = $false
+    }
+    [void]$menu.Items.Add($script:hkItem)
+
     $redetectItem = New-Object System.Windows.Forms.ToolStripMenuItem
     $redetectItem.Text = '포트 다시 찾기'
     $redetectItem.add_Click({
@@ -858,6 +996,141 @@ function Remove-Tray {
 }
 
 # =============================================================================
+#  전역 단축키
+#
+#  RegisterHotKey 는 창 핸들과 메시지 루프를 요구한다. 이 에이전트는 창이 없으므로
+#  숨김 폼 하나를 만들어 그 핸들에 등록하고, WM_HOTKEY 는 그 폼의 WndProc 이 받아
+#  Pending 에 적어 둔다. 메인 루프가 DoEvents 로 메시지를 펌프한 뒤 읽어 간다.
+#
+#  단축키가 하는 일은 '명시적 전송'이다. 자동 동기화와 별개로 동작하므로
+#  동기화를 꺼 둔 상태에서도 쓸 수 있다.
+# =============================================================================
+
+# 'Ctrl+Shift+C' → RegisterHotKey 인자. 수식키는 Ctrl/Alt/Shift/Win 만 지원한다.
+function ConvertTo-HotkeySpec {
+    param([string]$Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) { throw '단축키 문자열이 비어 있습니다.' }
+
+    $mods = 0
+    $key  = $null
+    $named = @{
+        'SPACE' = 0x20; 'TAB' = 0x09; 'ENTER' = 0x0D; 'BACKSPACE' = 0x08
+        'INSERT' = 0x2D; 'DELETE' = 0x2E; 'HOME' = 0x24; 'END' = 0x23
+        'PAGEUP' = 0x21; 'PAGEDOWN' = 0x22
+        'LEFT' = 0x25; 'UP' = 0x26; 'RIGHT' = 0x27; 'DOWN' = 0x28
+    }
+
+    foreach ($raw in ($Text -split '\+')) {
+        $part = $raw.Trim()
+        if (-not $part) { continue }
+        $u = $part.ToUpperInvariant()
+
+        if ($u -eq 'CTRL' -or $u -eq 'CONTROL') { $mods = $mods -bor 0x2; continue }
+        if ($u -eq 'ALT') { $mods = $mods -bor 0x1; continue }
+        if ($u -eq 'SHIFT') { $mods = $mods -bor 0x4; continue }
+        if ($u -eq 'WIN' -or $u -eq 'WINDOWS') { $mods = $mods -bor 0x8; continue }
+
+        if ($null -ne $key) { throw ("주 키가 두 개입니다: {0}" -f $Text) }
+
+        if ($u.Length -eq 1 -and $u -match '^[A-Z0-9]$') {
+            $key = [int][char]$u
+        } elseif ($u -match '^F([1-9]|1[0-9]|2[0-4])$') {
+            $key = 0x70 + ([int]$Matches[1] - 1)
+        } elseif ($named.ContainsKey($u)) {
+            $key = [int]$named[$u]
+        } else {
+            throw ("알 수 없는 키입니다: {0}" -f $part)
+        }
+    }
+
+    if ($null -eq $key) { throw ("주 키가 없습니다: {0}" -f $Text) }
+    if ($mods -eq 0) { throw ("수식키(Ctrl/Alt/Shift/Win)가 필요합니다: {0}" -f $Text) }
+
+    # MOD_NOREPEAT(0x4000): 키를 누르고 있어도 한 번만 온다.
+    return [pscustomobject]@{
+        Modifiers = [uint32]($mods -bor 0x4000)
+        Key       = [uint32]$key
+        Text      = $Text
+    }
+}
+
+# 등록/해제. 실패해도 예외를 던지지 않는다(단축키는 부가 기능).
+function Update-HotkeyRegistration {
+    param([bool]$Enabled)
+
+    if ($null -eq $script:hk) { return $false }
+
+    try { $script:hk.UnregisterAll() } catch { }
+    $script:hkEnabled = $false
+
+    if (-not $Enabled) {
+        Write-Log '단축키: 해제'
+        return $true
+    }
+
+    $okCopy  = $false
+    $okPaste = $false
+    try { $okCopy  = $script:hk.Register(1, [uint32]$script:hkCopySpec.Modifiers, [uint32]$script:hkCopySpec.Key) } catch { }
+    try { $okPaste = $script:hk.Register(2, [uint32]$script:hkPasteSpec.Modifiers, [uint32]$script:hkPasteSpec.Key) } catch { }
+
+    if (-not $okCopy) { Write-Log ('단축키 등록 실패: {0} — 다른 프로그램이 쓰고 있을 수 있습니다' -f $script:hkCopySpec.Text) }
+    if (-not $okPaste) { Write-Log ('단축키 등록 실패: {0} — 다른 프로그램이 쓰고 있을 수 있습니다' -f $script:hkPasteSpec.Text) }
+
+    $script:hkEnabled = ($okCopy -or $okPaste)
+    if ($script:hkEnabled) {
+        Write-Log ('단축키: {0} = 보내기, {1} = 가져오기' -f $script:hkCopySpec.Text, $script:hkPasteSpec.Text)
+    }
+    return $script:hkEnabled
+}
+
+function Initialize-Hotkeys {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms | Out-Null
+        Add-Type -AssemblyName System.Drawing | Out-Null
+
+        $script:hkCopySpec  = ConvertTo-HotkeySpec $CopyKey
+        $script:hkPasteSpec = ConvertTo-HotkeySpec $PasteKey
+
+        $script:hk = New-Object DeskHop.HotkeyForm
+        [void]$script:hk.Handle      # 핸들만 만들고 Show 는 하지 않는다 → 화면에 안 보인다
+
+        if (-not (Update-HotkeyRegistration -Enabled $true)) {
+            $script:hkError = ('단축키를 등록하지 못했습니다 ({0} / {1}). 다른 프로그램이 이미 쓰고 있는지 확인하세요.' -f $script:hkCopySpec.Text, $script:hkPasteSpec.Text)
+        }
+        return $true
+    } catch {
+        Write-Log ("단축키 초기화 실패: {0}" -f $_.Exception.Message)
+        $script:hkError = ('단축키를 쓸 수 없습니다: {0}' -f $_.Exception.Message)
+        $script:hk = $null
+        return $false
+    }
+}
+
+# Ctrl+Shift+C — 이 PC 의 클립보드를 상대에게 보낸다.
+function Invoke-HotkeyCopy {
+    Write-Log '단축키: 클립보드 보내기'
+    if (-not $script:connected) {
+        Show-Balloon '상대가 연결되어 있지 않습니다.'
+        return
+    }
+    Poll-Clipboard -Force
+}
+
+# Ctrl+Shift+V — 상대의 클립보드를 이 PC 로 가져온다.
+function Invoke-HotkeyPaste {
+    Write-Log '단축키: 클립보드 가져오기'
+    if (-not $script:connected) {
+        Show-Balloon '상대가 연결되어 있지 않습니다.'
+        return
+    }
+    if (Send-Frame -Type $script:TUN_CLIP_REQ -Payload ([byte[]]@($script:myOrigin))) {
+        $script:pendingPull  = $true
+        $script:pullDeadline = (Get-Date).AddMilliseconds(1500)
+    }
+}
+
+# =============================================================================
 #  자체 검사
 # =============================================================================
 
@@ -905,6 +1178,19 @@ function Invoke-SelfTest {
     $broken[$broken.Length - 1] = $broken[$broken.Length - 1] -bxor 0xFF
     $p3.Append($broken, $broken.Length)
     if ($null -ne $p3.TryPop()) { Write-Host 'FAIL: CRC 검증'; $ok = $false }
+
+    # 5) 단축키 문자열 파싱 (하드웨어 없이 확인 가능한 부분)
+    try {
+        $spec = ConvertTo-HotkeySpec 'Ctrl+Shift+C'
+        if ($spec.Key -ne 0x43) { Write-Host 'FAIL: 단축키 주 키'; $ok = $false }
+        if ($spec.Modifiers -ne 0x4006) { Write-Host 'FAIL: 단축키 수식키'; $ok = $false }
+        if ((ConvertTo-HotkeySpec 'Ctrl+Alt+F12').Key -ne 0x7B) { Write-Host 'FAIL: F12'; $ok = $false }
+        $threw = $false
+        try { [void](ConvertTo-HotkeySpec 'C') } catch { $threw = $true }
+        if (-not $threw) { Write-Host 'FAIL: 수식키 없는 단축키를 통과시킴'; $ok = $false }
+    } catch {
+        Write-Host ('FAIL: 단축키 파싱 예외 — ' + $_.Exception.Message); $ok = $false
+    }
 
     if ($ok) { Write-Host 'SelfTest OK' -ForegroundColor Green; return 0 }
     Write-Host 'SelfTest FAILED' -ForegroundColor Red
@@ -993,6 +1279,18 @@ if ($Status) {
         Write-Host '상태: 꺼져 있음' -ForegroundColor Yellow
     }
 
+    if ($NoHotkeys) {
+        Write-Host '단축키: 사용 안 함 (-NoHotkeys)'
+    } else {
+        try {
+            $c = ConvertTo-HotkeySpec $CopyKey
+            $p = ConvertTo-HotkeySpec $PasteKey
+            Write-Host ('단축키: {0} = 보내기 / {1} = 가져오기' -f $c.Text, $p.Text)
+        } catch {
+            Write-Host ('단축키: 설정 오류 — {0}' -f $_.Exception.Message) -ForegroundColor Yellow
+        }
+    }
+
     foreach ($k in $shortcutDirs.Keys) {
         $lnkPath = Join-Path $shortcutDirs[$k] $shortcutName
         if (Test-Path -LiteralPath $lnkPath) { Write-Host "바로가기($k): $lnkPath" }
@@ -1034,6 +1332,7 @@ if ($Install) {
     Write-Host '  · 시작 메뉴에서 "DeskHop" 을 검색해 실행하면 켜집니다.'
     Write-Host '  · 끄기는 트레이 아이콘 우클릭 → 종료.'
     Write-Host '  · 이 파일 하나로 전부 됩니다: -Install / (기본)실행 / -Status / -Uninstall'
+    Write-Host '  · 단축키: Ctrl+Shift+C = 이 PC 클립보드 보내기, Ctrl+Shift+V = 상대 클립보드 가져오기'
     Write-Host ''
     Write-Host '참고' -ForegroundColor Yellow
     Write-Host '  · 켤 때 이미 복사되어 있던 내용은 상대에게 보내지 않습니다.'
@@ -1115,7 +1414,12 @@ try {
     Write-Log '=== 에이전트 시작 ==='
     Write-Log ("설정: Baud={0} MaxKb={1} PollMs={2} SendCurrent={3}" -f $Baud, $MaxKb, $script:PollMs, [bool]$SendCurrent)
 
+    # 단축키는 트레이 메뉴보다 먼저 준비한다(메뉴가 등록 상태를 표시해야 하므로).
+    if (-not $NoHotkeys) { [void](Initialize-Hotkeys) }
+
     if (-not $NoTray) { Initialize-Tray }
+
+    if ($script:hkError) { Show-Balloon $script:hkError -Force }
 
     # 켜자마자 상대 클립보드를 덮어쓰지 않도록, 시작 시점 내용은 전송 대상에서 제외한다.
     if (-not $SendCurrent) {
@@ -1136,12 +1440,28 @@ try {
 
     while (-not $script:quit) {
 
-        # 트레이 메뉴/아이콘 메시지 처리 (창이 없으므로 직접 펌프한다)
-        if (-not $NoTray) {
+        # 트레이 메뉴/아이콘 + 단축키(WM_HOTKEY) 메시지 처리.
+        # 창이 없으므로 직접 펌프한다.
+        if (-not $NoTray -or $null -ne $script:hk) {
             [System.Windows.Forms.Application]::DoEvents()
         }
 
         $now = Get-Date
+
+        # ---- 단축키 ----
+        # WM_HOTKEY 는 위 DoEvents 에서 폼의 WndProc 이 받아 Pending 에 적어 둔다.
+        if ($null -ne $script:hk) {
+            $hit = $script:hk.TakePending()
+            if ($hit -eq 1) { Invoke-HotkeyCopy }
+            elseif ($hit -eq 2) { Invoke-HotkeyPaste }
+        }
+
+        # ---- 단축키 '가져오기' 응답 대기 ----
+        if ($script:pendingPull -and $now -gt $script:pullDeadline) {
+            $script:pendingPull = $false
+            Write-Log '클립보드 요청 응답 없음'
+            Show-Balloon '상대 응답이 없습니다. 연결 상태를 확인하세요.'
+        }
 
         # ---- 포트 재탐색 요청 ----
         if ($script:reenumerate) {
@@ -1221,6 +1541,11 @@ try {
     Write-Log '=== 에이전트 종료 ==='
 }
 finally {
+    if ($null -ne $script:hk) {
+        try { $script:hk.UnregisterAll() } catch { }
+        try { $script:hk.Dispose() } catch { }
+        $script:hk = $null
+    }
     Remove-Tray
     Close-Port
     try { [void]$mutex.ReleaseMutex() } catch { }

@@ -168,9 +168,10 @@ CPU는 PC가 하므로 RP2040 부담은 0입니다.
 
 HS를 얻는 방법은 두 가지뿐이고 둘 다 새 하드웨어입니다:
 
-1. **MCU + 외장 ULPI PHY**(TUSB1210, USB3300, STULPI01A …) — 다만 RP2350은 ULPI 포트를
-   노출하지 않아 PIO로 흥내내는 건 60 MHz 8-bit DDR 때문에 사실상 불가능합니다.
-   → ESP32-S3/S2, STM32H7, i.MX RT처럼 **ULPI를 지원하는 MCU**가 현실적입니다.
+1. **내장 HS PHY를 가진 MCU**(외장 칩 불필요) — STM32F723/F730, CH32V307, ESP32-P4,
+   i.MX RT1062 등. **외장 ULPI PHY를 붙이는 방식**(STM32H7 + USB3300/TUSB1210)도 있지만
+   부품·클럭·라우팅이 늘어나므로 내장형이 낫습니다. RP2350은 ULPI 포트를 노출하지 않고,
+   ESP32-S2/S3도 **FS(12 Mbps) 전용**이라 둘 다 해당 없습니다.
 2. **USB HS FIFO 브리지 칩**(FT232H 단일채널 ≈8 MB/s, FT2232H 듀얼 ≈25 MB/s, FT600/FT601은
    SuperSpeed) + CPLD — MCU 펌웨어 없이 병렬 FIFO로 붙입니다. 같은 FTDI라도 FT232R/FT2232D는
    FS(12 Mbps)라 해당 없습니다.
@@ -233,4 +234,5 @@ HS를 얻는 방법은 두 가지뿐이고 둘 다 새 하드웨어입니다:
 | ISO7721 | 100 Mbps (2채널 1/1) |
 | ADuM1201BR | 10 Mbps (2채널 1/1) |
 | 프레임 효율 | `(TUNNEL_DATA_LEN-2) / (TUNNEL_DATA_LEN+4)` |
+| HS 시 현실 병목 | 브라우저/WebUSB/JS CRC32/디스크 → **10~20 MB/s 천장** (칩 성능이 아님) |
 | 현재 RAM 여유 | 73,100 B / 262,144 B (27.9%) |

@@ -8,17 +8,18 @@
     기존 Transfer.exe(Go)와는 별개의 프로그램이며, 동시에 실행할 수 없습니다.
     COM 포트를 배타 점유하기 때문입니다(자세한 내용은 README.md).
 
-    실행(창 없이):
-        wscript .\DeskHopClip.vbs
+    이 파일 하나로 설치·실행·상태·제거를 모두 한다. PC 마다 이 파일만 있으면 된다.
 
-    직접 실행(콘솔이 보임):
-        powershell -NoProfile -ExecutionPolicy Bypass -File .\DeskHopClipAgent.ps1
+        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1             # 실행 (기본)
+        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1 -Install    # 시작 메뉴 등록 (PC 당 1회)
+        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1 -Status     # 실행 중인지 + 최근 로그
+        powershell -ExecutionPolicy Bypass -File .\DeskHopClip.ps1 -Uninstall  # 종료 + 바로가기 삭제
 
     끄기: 트레이 아이콘 우클릭 → 종료
 
     진단:
-        .\DeskHopClipAgent.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
-        .\DeskHopClipAgent.ps1 -NoTray -Verbose   # 콘솔 모드로 동작 확인
+        .\DeskHopClip.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
+        .\DeskHopClip.ps1 -NoTray -Verbose   # 콘솔 모드로 동작 확인
 #>
 [CmdletBinding()]
 param(
@@ -42,7 +43,27 @@ param(
     [switch]$NoTray,
 
     # 프레이밍/CRC 자체 검사만 수행하고 종료
-    [switch]$SelfTest
+    [switch]$SelfTest,
+
+    # ---- 설치/관리 (에이전트를 띄우지 않고 이것만 하고 끝난다) ----
+
+    # 시작 메뉴 바로가기 설치. 바로가기는 이 파일 자신을 가리킨다.
+    [switch]$Install,
+
+    # -Install 과 함께: 바탕화면에도 바로가기
+    [switch]$Desktop,
+
+    # -Install 과 함께: 로그온 자동 실행 등록 (기본 아님)
+    [switch]$Autostart,
+
+    # 실행 중인 에이전트를 종료하고 바로가기를 모두 삭제
+    [switch]$Uninstall,
+
+    # -Uninstall 과 함께: %LOCALAPPDATA%\DeskHopClip 도 삭제
+    [switch]$Purge,
+
+    # 실행 여부와 최근 로그만 출력
+    [switch]$Status
 )
 
 $ErrorActionPreference = 'Stop'
@@ -896,6 +917,171 @@ function Invoke-SelfTest {
 
 if ($SelfTest) {
     exit (Invoke-SelfTest)
+}
+
+# =============================================================================
+#  설치 / 관리 모드
+#  같은 파일이 설치 관리자와 에이전트 본체를 겸한다. PC 마다 복사할 파일이
+#  하나로 끝나도록 일부러 그렇게 두었다.
+# =============================================================================
+
+function Test-AgentRunning {
+    # 에이전트가 잡고 있는 뮤텍스를 잠깐 빌려 본다.
+    # WaitOne(0) 이 성공하면 아무도 잡고 있지 않다는 뜻이다.
+    $m = $null
+    try {
+        $m = New-Object System.Threading.Mutex($false, 'Local\DeskHopClipAgent')
+        if ($m.WaitOne(0)) {
+            [void]$m.ReleaseMutex()
+            return $false
+        }
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($null -ne $m) { try { $m.Dispose() } catch { } }
+    }
+}
+
+function Get-AgentProcess {
+    # -Uninstall 전용. 명령줄에 이 파일 이름이 들어간 powershell.exe 를 찾되,
+    # 지금 -Uninstall 을 돌리고 있는 자기 자신은 제외한다.
+    @(
+        Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.ProcessId -ne $PID -and
+                $_.CommandLine -and
+                $_.CommandLine -like '*DeskHopClip.ps1*'
+            }
+    )
+}
+
+function New-AgentShortcut {
+    param(
+        [string]$Path,
+        [string]$Description
+    )
+
+    $shell = New-Object -ComObject WScript.Shell
+    $lnk = $shell.CreateShortcut($Path)
+    $lnk.TargetPath       = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $lnk.Arguments        = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $PSCommandPath + '"'
+    $lnk.WorkingDirectory = Split-Path -Parent $PSCommandPath
+    $lnk.WindowStyle      = 7
+    $lnk.Description      = $Description
+    $lnk.Save()
+}
+
+$shortcutName  = 'DeskHop 클립보드.lnk'
+$shortcutDirs  = [ordered]@{
+    시작메뉴 = [Environment]::GetFolderPath('Programs')
+    바탕화면 = [Environment]::GetFolderPath('Desktop')
+    시작프로그램 = [Environment]::GetFolderPath('Startup')
+}
+
+if ($Status) {
+    if (Test-AgentRunning) {
+        Write-Host '상태: 실행 중' -ForegroundColor Green
+    } else {
+        Write-Host '상태: 꺼져 있음' -ForegroundColor Yellow
+    }
+
+    foreach ($k in $shortcutDirs.Keys) {
+        $lnkPath = Join-Path $shortcutDirs[$k] $shortcutName
+        if (Test-Path -LiteralPath $lnkPath) { Write-Host "바로가기($k): $lnkPath" }
+    }
+
+    if (Test-Path -LiteralPath $script:LogPath) {
+        Write-Host ''
+        Write-Host '최근 로그' -ForegroundColor Cyan
+        Get-Content -LiteralPath $script:LogPath -Tail 10 -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "  $_" }
+    }
+
+    exit 0
+}
+
+if ($Install) {
+    if (Test-AgentRunning) {
+        Write-Host '이미 실행 중입니다. 바로가기만 갱신합니다.' -ForegroundColor DarkGray
+    }
+
+    $smLnk = Join-Path $shortcutDirs['시작메뉴'] $shortcutName
+    New-AgentShortcut -Path $smLnk -Description 'DeskHop 클립보드 공유 켜기'
+    Write-Host "시작 메뉴 등록: $smLnk" -ForegroundColor Green
+
+    if ($Desktop) {
+        $dLnk = Join-Path $shortcutDirs['바탕화면'] $shortcutName
+        New-AgentShortcut -Path $dLnk -Description 'DeskHop 클립보드 공유 켜기'
+        Write-Host "바탕화면 등록: $dLnk" -ForegroundColor Green
+    }
+
+    if ($Autostart) {
+        $aLnk = Join-Path $shortcutDirs['시작프로그램'] $shortcutName
+        New-AgentShortcut -Path $aLnk -Description 'DeskHop 클립보드 공유 (자동 시작)'
+        Write-Host "자동 시작 등록: $aLnk" -ForegroundColor Green
+    }
+
+    Write-Host ''
+    Write-Host '사용법' -ForegroundColor Cyan
+    Write-Host '  · 시작 메뉴에서 "DeskHop" 을 검색해 실행하면 켜집니다.'
+    Write-Host '  · 끄기는 트레이 아이콘 우클릭 → 종료.'
+    Write-Host '  · 이 파일 하나로 전부 됩니다: -Install / (기본)실행 / -Status / -Uninstall'
+    Write-Host ''
+    Write-Host '참고' -ForegroundColor Yellow
+    Write-Host '  · 켤 때 이미 복사되어 있던 내용은 상대에게 보내지 않습니다.'
+    Write-Host '    그 내용을 보내려면 트레이 → [지금 클립보드 보내기].'
+    Write-Host '  · 이 에이전트가 켜져 있는 동안에는 Transfer.exe 가 같은 COM 포트를'
+    Write-Host '    열 수 없습니다. 파일 전송 전에 트레이에서 종료해 주세요.'
+
+    exit 0
+}
+
+if ($Uninstall) {
+    $procs = Get-AgentProcess
+    if ($procs.Count -eq 0) {
+        Write-Host '실행 중인 에이전트가 없습니다.'
+    } else {
+        foreach ($proc in $procs) {
+            try {
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop
+                Write-Host "종료: PID $($proc.ProcessId)" -ForegroundColor Green
+            } catch {
+                Write-Host "종료 실패: PID $($proc.ProcessId) — $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+
+    $removed = 0
+    foreach ($k in $shortcutDirs.Keys) {
+        $lnkPath = Join-Path $shortcutDirs[$k] $shortcutName
+        if (Test-Path -LiteralPath $lnkPath) {
+            try {
+                Remove-Item -LiteralPath $lnkPath -Force -ErrorAction Stop
+                Write-Host "삭제: $lnkPath" -ForegroundColor Green
+                $removed++
+            } catch {
+                Write-Host "삭제 실패: $lnkPath — $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+
+    if ($removed -eq 0) {
+        Write-Host '남아 있는 바로가기가 없습니다.'
+    }
+
+    if ($Purge -and (Test-Path -LiteralPath $script:AppRoot)) {
+        try {
+            Remove-Item -LiteralPath $script:AppRoot -Recurse -Force -ErrorAction Stop
+            Write-Host "데이터 삭제: $($script:AppRoot)" -ForegroundColor Green
+        } catch {
+            Write-Host "데이터 삭제 실패(파일이 사용 중일 수 있음): $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+
+    Write-Host ''
+    Write-Host '제거 완료.' -ForegroundColor Green
+    exit 0
 }
 
 # WinForms 트레이와 클립보드는 STA 스레드를 요구한다.

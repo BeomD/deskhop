@@ -18,8 +18,12 @@
     끄기: 트레이 아이콘 우클릭 → 종료
 
     전역 단축키 (기본):
-        Ctrl+Alt+Shift+C   이 PC 의 클립보드를 상대에게 보낸다
-        Ctrl+Alt+Shift+V   상대의 클립보드를 이 PC 로 가져온다
+        Ctrl+C   이 PC 에서 복사한 내용을 상대에게 보낸다
+        Ctrl+V   상대의 클립보드를 가져와 이 PC 에 붙여넣는다
+
+    Ctrl+C/V 는 '앱 몫' 조합이다. RegisterHotKey 로 가로채면 앱이 키를 못 받으므로,
+    이 에이전트는 누른 조합을 그대로 앱에 주입해서 복사/붙여넣기를 유지한다.
+    자세한 원리와 한계는 agent/README.md 의 '단축키' 절 참고.
       바꾸려면 -CopyKey / -PasteKey, 끄려면 -NoHotkeys.
 
     진단:
@@ -51,13 +55,18 @@ param(
     # 전역 단축키를 쓰지 않는다
     [switch]$NoHotkeys,
 
-    # 단축키 조합. Ctrl+Shift+C/V 는 개발자 도구·터미널이 쓰고, Ctrl+Alt+C/V 는
-    # AltGr 과 겹친다. 수식키를 하나 더 얹으면 대부분의 앱과 부딪히지 않는다
-    # (앱은 자기가 정의한 조합이 '정확히' 일치할 때만 반응하므로).
-    # RegisterHotKey 는 수식키의 좌/우를 구분하지 못하므로 'Ctrl+Alt+Shift+C' 는
-    # 오른쪽 Ctrl/Alt/Shift 로도 동작한다.
-    [string]$CopyKey = 'Ctrl+Alt+Shift+C',
-    [string]$PasteKey = 'Ctrl+Alt+Shift+V',
+    # 가로챈 조합을 앱에 되돌려 주지 않는다. Ctrl+C/V 같은 조합이면 그 앱에서
+    # 복사/붙여넣기가 동작하지 않으므로, 왜 있는지 모르겠으면 켜지 말 것.
+    [switch]$NoKeyReplay,
+
+    # 단축키 조합. 기본값은 그냥 Ctrl+C / Ctrl+V 다.
+    #
+    # 이것들은 원래 '앱이 쓰는' 조합이라 전역으로 가로채면 앱이 키를 못 받는다.
+    # 그래서 이 에이전트는 가로챈 조합을 SendInput 으로 되돌려 주고(-NoKeyReplay
+    # 로 끌 수 있다), 그 사이에 클립보드를 주고받는다.
+    # RegisterHotKey 는 수식키의 좌/우를 구분하지 못한다.
+    [string]$CopyKey = 'Ctrl+C',
+    [string]$PasteKey = 'Ctrl+V',
 
     # 프레이밍/CRC 자체 검사만 수행하고 종료
     [switch]$SelfTest,
@@ -141,6 +150,12 @@ $script:hkError       = ''
 $script:pendingPull   = $false     # 단축키 '가져오기' 로 요청하고 응답을 기다리는 중
 $script:pullDeadline  = [DateTime]::MinValue
 
+# 단축키가 키를 가로챈 뒤 앱에 되돌려 주는 동작(-NoKeyReplay 로 끈다)
+$script:keyReplay     = -not $NoKeyReplay
+$script:copyDue       = [DateTime]::MinValue   # 복사 되돌림 후 '이때 클립보드를 읽는다'
+$script:pendingPaste  = $false     # Ctrl+V 를 붙여넣기까지 미뤄 둔 상태
+$script:pasteDeadline = [DateTime]::MinValue
+
 $script:HeartbeatMs   = 2000       # HELLO 주기
 $script:PeerTimeoutMs = 6000       # 이 시간 동안 피어가 조용하면 끊김으로 간주
 
@@ -153,6 +168,7 @@ $script:CSharpSource = @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace DeskHop
@@ -292,7 +308,54 @@ namespace DeskHop
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
         readonly List<int> ids = new List<int>();
+
+        // ---- 키 주입용 구조체 ----
+        //
+        // SendInput 은 cbSize 를 실제 INPUT 크기와 비교하므로, union 의 가장 큰
+        // 멤버(MOUSEINPUT)를 넣어 x86/x64 크기를 자동으로 맞춘다.
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct KEYBDINPUT
+        {
+            public ushort wVk;
+            public ushort wScan;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        struct INPUTUNION
+        {
+            [FieldOffset(0)] public MOUSEINPUT mi;
+            [FieldOffset(0)] public KEYBDINPUT ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct INPUT
+        {
+            public uint type;
+            public INPUTUNION u;
+        }
+
+        const uint INPUT_KEYBOARD   = 1;
+        const uint KEYEVENTF_KEYUP  = 0x0002;
+        const int  ERROR_ACCESS_DENIED = 5;
 
         // WM_HOTKEY 가 오면 등록한 id 를 여기에 적어 둔다. PowerShell 이 메시지 루프에서
         // TakePending() 으로 읽어 간다. 같은 스레드에서만 만지므로 잠금이 필요 없다.
@@ -319,6 +382,67 @@ namespace DeskHop
                 try { UnregisterHotKey(Handle, id); } catch { }
             }
             ids.Clear();
+        }
+
+        public void Unregister(int id)
+        {
+            try { UnregisterHotKey(Handle, id); } catch { }
+            ids.Remove(id);
+        }
+
+        static INPUT KeyInput(byte vk, bool up)
+        {
+            var e = new INPUT();
+            e.type = INPUT_KEYBOARD;
+            e.u.ki.wVk = vk;
+            e.u.ki.wScan = 0;
+            e.u.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+            e.u.ki.time = 0;
+            e.u.ki.dwExtraInfo = IntPtr.Zero;
+            return e;
+        }
+
+        // Replay 는 가로챈 조합을 '지금 활성 창' 에 그대로 주입한다.
+        //
+        //   0 = 성공, 1 = 주입은 했는데 재등록 실패, 2 = 권한이 높은 창이라 차단,
+        //   3 = 주입 실패
+        //
+        // 주입한 키도 자기 단축키를 다시 때린다(RegisterHotKey 는 주입된 입력에도
+        // 반응한다). 그래서 주입하는 동안만 등록을 풀었다가 되돌린다. 이 방식이면
+        // 재진입 플래그 없이도 루프가 생기지 않는다.
+        public int Replay(int id, uint modifiers, uint vk, int settleMs)
+        {
+            Unregister(id);
+
+            var mods = new List<byte>(4);
+            if ((modifiers & 0x0002u) != 0) mods.Add(0x11); // VK_CONTROL
+            if ((modifiers & 0x0001u) != 0) mods.Add(0x12); // VK_MENU
+            if ((modifiers & 0x0004u) != 0) mods.Add(0x10); // VK_SHIFT
+            if ((modifiers & 0x0008u) != 0) mods.Add(0x5B); // VK_LWIN
+
+            var events = new INPUT[mods.Count * 2 + 2];
+            int k = 0;
+            foreach (byte m in mods) events[k++] = KeyInput(m, false);
+            events[k++] = KeyInput((byte)vk, false);
+            events[k++] = KeyInput((byte)vk, true);
+            for (int i = mods.Count - 1; i >= 0; i--) events[k++] = KeyInput(mods[i], true);
+
+            int code = 0;
+            uint sent = SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(INPUT)));
+            if (sent != (uint)events.Length)
+            {
+                code = (Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED) ? 2 : 3;
+            }
+
+            // 입력이 대상 창에 도달할 시간. 이 사이에는 등록이 풀려 있으므로,
+            // 사용자가 같은 키를 다시 눌러도 앱으로 그대로 간다(그 한 번은 동기화를
+            // 놓칠 뿐이고 키는 정상 동작한다).
+            Thread.Sleep(settleMs);
+
+            bool back = false;
+            try { back = Register(id, modifiers, vk); } catch { back = false; }
+            if (!back) return 1;
+            return code;
         }
 
         public int TakePending()
@@ -683,11 +807,15 @@ function Handle-Frame {
 
         if ($len -eq 0) {
             if ($pull) { Show-Balloon '상대 클립보드가 비어 있습니다.' }
+            if ($pull) { Complete-PendingPaste }
             return
         }
 
         $text = [System.Text.Encoding]::UTF8.GetString($payload, 5, $len)
         Apply-RemoteText -Text $text -Force:$pull
+
+        # Ctrl+V 로 요청한 응답이면, 클립보드를 바꾼 뒤에 붙여넣기를 주입한다.
+        if ($pull) { Complete-PendingPaste }
         return
     }
 
@@ -1013,7 +1141,7 @@ function Remove-Tray {
 #  동기화를 꺼 둔 상태에서도 쓸 수 있다.
 # =============================================================================
 
-# 'Ctrl+Alt+Shift+C' → RegisterHotKey 인자. 수식키는 Ctrl/Alt/Shift/Win 만 지원한다.
+# 'Ctrl+C' / 'Ctrl+Alt+F9' → RegisterHotKey 인자. 수식키는 Ctrl/Alt/Shift/Win 만 지원한다.
 function ConvertTo-HotkeySpec {
     param([string]$Text)
 
@@ -1114,8 +1242,58 @@ function Initialize-Hotkeys {
     }
 }
 
-# Ctrl+Alt+Shift+C — 이 PC 의 클립보드를 상대에게 보낸다.
+# 가로챈 조합을 앱에 돌려준다. 반환값은 HotkeyForm.Replay 의 코드(0 = 성공).
+function Send-HotkeyToApp {
+    param(
+        [pscustomobject]$Spec,
+        [int]$Id
+    )
+    if ($null -eq $script:hk) { return 0 }
+    try { return $script:hk.Replay($Id, [uint32]$Spec.Modifiers, [uint32]$Spec.Key, 55) }
+    catch { return 3 }
+}
+
+# 키를 삼켰는데 앱에 돌려주지 못하면 그 앱에서는 복사/붙여넣기가 죽는다.
+# 단축키는 부가 기능이므로, 그런 상황이 확인되면 기능을 포기하고 원래 키 동작을
+# 되찾아 준다. 조용히 삼키는 것보다 시끄럽게 포기하는 편이 낫다.
+function Disable-HotkeysForSession {
+    param([int]$Code)
+
+    $why = switch ($Code) {
+        1       { '키를 돌려준 뒤 단축키를 다시 등록하지 못했습니다' }
+        2       { '관리자 권한으로 실행된 창에서는 키를 주입할 수 없습니다' }
+        default { '키 주입에 실패했습니다' }
+    }
+
+    Write-Log ('단축키 자동 해제: ' + $why)
+    $script:pendingPaste  = $false
+    $script:copyDue       = [DateTime]::MinValue
+    $script:pasteDeadline = [DateTime]::MinValue
+    try { [void](Update-HotkeyRegistration -Enabled $false) } catch { }
+    Show-Balloon ('단축키를 껐습니다 — ' + $why + '. 트레이에서 다시 켤 수 있습니다.') -Force
+}
+
+# 미뤄 둔 Ctrl+V 를 실제로 붙여넣는다(클립보드가 갱신된 뒤에 부른다).
+function Complete-PendingPaste {
+    if (-not $script:pendingPaste) { return }
+    $script:pendingPaste = $false
+    $rc = Send-HotkeyToApp -Spec $script:hkPasteSpec -Id 2
+    if ($rc -ne 0) { Disable-HotkeysForSession -Code $rc }
+}
+
+# Ctrl+C — 복사는 앱이 하고, 이 PC 의 클립보드를 상대에게 보낸다.
+#
+# 가로챈 조합을 앱에 돌려주지 않으면 그 앱에서 복사가 아예 안 된다. 그래서
+# 주입 → 클립보드 갱신 대기 → 전송 순서로 처리한다. 곧바로 읽으면 방금 복사한
+# 내용이 아니라 '직전' 내용이 나간다.
 function Invoke-HotkeyCopy {
+    if ($script:keyReplay) {
+        $rc = Send-HotkeyToApp -Spec $script:hkCopySpec -Id 1
+        if ($rc -ne 0) { Disable-HotkeysForSession -Code $rc; return }
+        $script:copyDue = (Get-Date).AddMilliseconds(180)
+        return
+    }
+
     Write-Log '단축키: 클립보드 보내기'
     if (-not $script:connected) {
         Show-Balloon '상대가 연결되어 있지 않습니다.'
@@ -1124,16 +1302,33 @@ function Invoke-HotkeyCopy {
     Poll-Clipboard -Force
 }
 
-# Ctrl+Alt+Shift+V — 상대의 클립보드를 이 PC 로 가져온다.
+# Ctrl+V — 상대의 클립보드를 가져와, 갱신된 내용으로 붙여넣는다.
+#
+# 붙여넣기는 앱이 하므로, 상대 응답이 도착해 클립보드를 바꾼 뒤에 키를 주입한다.
+# 응답이 없으면 pasteDeadline 에서 그냥 주입한다 — Ctrl+V 가 '아무 일도 안 하는
+# 키' 가 되면 안 되기 때문이다.
 function Invoke-HotkeyPaste {
     Write-Log '단축키: 클립보드 가져오기'
+
     if (-not $script:connected) {
         Show-Balloon '상대가 연결되어 있지 않습니다.'
+        if ($script:keyReplay) {
+            $rc = Send-HotkeyToApp -Spec $script:hkPasteSpec -Id 2
+            if ($rc -ne 0) { Disable-HotkeysForSession -Code $rc }
+        }
         return
     }
+
     if (Send-Frame -Type $script:TUN_CLIP_REQ -Payload ([byte[]]@($script:myOrigin))) {
         $script:pendingPull  = $true
         $script:pullDeadline = (Get-Date).AddMilliseconds(1500)
+        if ($script:keyReplay) {
+            $script:pendingPaste  = $true
+            $script:pasteDeadline = (Get-Date).AddMilliseconds(600)
+        }
+    } elseif ($script:keyReplay) {
+        $rc = Send-HotkeyToApp -Spec $script:hkPasteSpec -Id 2
+        if ($rc -ne 0) { Disable-HotkeysForSession -Code $rc }
     }
 }
 
@@ -1193,6 +1388,9 @@ function Invoke-SelfTest {
         if ($spec.Modifiers -ne 0x4006) { Write-Host 'FAIL: Ctrl+Shift 수식키'; $ok = $false }
         if ((ConvertTo-HotkeySpec 'Ctrl+Alt+C').Modifiers -ne 0x4003) { Write-Host 'FAIL: Ctrl+Alt 수식키'; $ok = $false }
         if ((ConvertTo-HotkeySpec 'Ctrl+Alt+Shift+C').Modifiers -ne 0x4007) { Write-Host 'FAIL: Ctrl+Alt+Shift 수식키'; $ok = $false }
+        $plain = ConvertTo-HotkeySpec 'Ctrl+C'
+        if ($plain.Modifiers -ne 0x4002) { Write-Host 'FAIL: Ctrl 수식키'; $ok = $false }
+        if ($plain.Key -ne 0x43) { Write-Host 'FAIL: Ctrl+C 주 키'; $ok = $false }
         if ((ConvertTo-HotkeySpec 'Win+Alt+V').Modifiers -ne 0x4009) { Write-Host 'FAIL: Win+Alt 수식키'; $ok = $false }
         if ((ConvertTo-HotkeySpec 'Ctrl+Alt+F12').Key -ne 0x7B) { Write-Host 'FAIL: F12'; $ok = $false }
         $threw = $false
@@ -1218,6 +1416,7 @@ function Invoke-ProbeHotkeys {
     Add-Type -AssemblyName System.Windows.Forms | Out-Null
 
     $candidates = @(
+        'Ctrl+C', 'Ctrl+V'
         'Ctrl+Alt+C', 'Ctrl+Alt+V'
         'Ctrl+Alt+Shift+C', 'Ctrl+Alt+Shift+V'
         'Win+Alt+C', 'Win+Alt+V'
@@ -1261,10 +1460,9 @@ function Invoke-ProbeHotkeys {
     Write-Host '    확실히 피해야 하는 조합입니다. (에이전트가 켜져 있으면 그 조합도 여기 뜹니다.)'
     Write-Host '  · "비어 있음" 이 곧 안전은 아닙니다. 크롬 개발자 도구·터미널 같은'
     Write-Host '    앱 내부 단축키는 전역 등록이 아니라 여기 걸리지 않습니다.'
-    Write-Host '  · 그래서 기본값은 수식키를 하나 더 얹은 Ctrl+Alt+Shift+C/V 입니다.'
-    Write-Host '    대부분의 앱은 자기가 정의한 수식키가 정확히 일치할 때만 반응하므로,'
-    Write-Host '    Ctrl+Shift+C 를 쓰는 앱은 Ctrl+Alt+Shift+C 에 반응하지 않습니다.'
-    Write-Host '    (Ctrl/Shift 를 개별로 검사하는 웹페이지 스크립트는 예외입니다.)'
+    Write-Host '  · 기본값 Ctrl+C/V 는 앱도 쓰는 조합이지만, 이 에이전트가 키를 다시'
+    Write-Host '    주입해서 복사/붙여넣기를 유지합니다. 대신 조합을 바꿀 때는'
+    Write-Host '    Ctrl+Alt+F9/F10 처럼 앱이 안 쓰는 쪽이 지연 없이 동작합니다.'
     return 0
 }
 
@@ -1408,7 +1606,7 @@ if ($Install) {
     Write-Host '  · 시작 메뉴에서 "DeskHop" 을 검색해 실행하면 켜집니다.'
     Write-Host '  · 끄기는 트레이 아이콘 우클릭 → 종료.'
     Write-Host '  · 이 파일 하나로 전부 됩니다: -Install / (기본)실행 / -Status / -Uninstall'
-    Write-Host '  · 단축키: Ctrl+Alt+Shift+C = 이 PC 클립보드 보내기, Ctrl+Alt+Shift+V = 상대 클립보드 가져오기'
+    Write-Host '  · 단축키: Ctrl+C = 복사한 내용을 상대에게 보내기, Ctrl+V = 상대 클립보드를 가져와 붙여넣기'
     Write-Host ''
     Write-Host '참고' -ForegroundColor Yellow
     Write-Host '  · 켤 때 이미 복사되어 있던 내용은 상대에게 보내지 않습니다.'
@@ -1497,6 +1695,15 @@ try {
 
     if ($script:hkError) { Show-Balloon $script:hkError -Force }
 
+    if (-not $NoHotkeys) {
+        if ($script:keyReplay) {
+            Write-Log '단축키는 가로챈 키를 앱에 다시 주입합니다 (복사/붙여넣기 유지)'
+        } else {
+            Write-Log '경고: -NoKeyReplay — 가로챈 키를 앱에 돌려주지 않습니다. Ctrl+C/V 조합이면 그 앱에서 복사/붙여넣기가 안 됩니다'
+            Show-Balloon '단축키가 Ctrl+C/V 라면 -NoKeyReplay 상태에서 복사/붙여넣기가 동작하지 않습니다.' -Force
+        }
+    }
+
     # 켜자마자 상대 클립보드를 덮어쓰지 않도록, 시작 시점 내용은 전송 대상에서 제외한다.
     if (-not $SendCurrent) {
         Set-ClipboardBaseline
@@ -1530,6 +1737,22 @@ try {
             $hit = $script:hk.TakePending()
             if ($hit -eq 1) { Invoke-HotkeyCopy }
             elseif ($hit -eq 2) { Invoke-HotkeyPaste }
+        }
+
+        # ---- 단축키 '보내기': 앱이 클립보드를 갱신할 시간을 준 뒤 전송 ----
+        if ($script:copyDue -ne [DateTime]::MinValue -and $now -ge $script:copyDue) {
+            $script:copyDue = [DateTime]::MinValue
+            if (-not $script:connected) {
+                Show-Balloon '상대가 연결되어 있지 않습니다.'
+            } else {
+                Poll-Clipboard -Force
+            }
+        }
+
+        # ---- 단축키 '붙여넣기': 응답이 늦으면 로컬 내용으로라도 붙여넣는다 ----
+        if ($script:pendingPaste -and $now -gt $script:pasteDeadline) {
+            Write-Log '클립보드 응답 지연 — 붙여넣기는 지금 클립보드로 진행'
+            Complete-PendingPaste
         }
 
         # ---- 단축키 '가져오기' 응답 대기 ----

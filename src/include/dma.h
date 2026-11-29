@@ -16,9 +16,14 @@
  *  DMA Buffer Sizes
  *==============================================================================*/
 
-#define DMA_RX_BUFFER_SIZE 1024
+/* The RX ring is a power-of-two circular buffer driven by DMA (ring size 2^bits).
+   It only needs to hold a couple of frames: at 7.5 Mbaud a 2048-byte ring is
+   ~2 ms of headroom, and the parser drains every complete frame per call. */
+#define DMA_RX_RING_BITS   11
+#define DMA_RX_BUFFER_SIZE (1 << DMA_RX_RING_BITS)
+
 /* Must be a power of two and at least MAX_FRAME_LENGTH (the largest UART frame). */
-#define DMA_TX_BUFFER_SIZE 64
+#define DMA_TX_BUFFER_SIZE 128
 
 /*==============================================================================
  *  DMA Buffers
@@ -31,4 +36,4 @@ extern uint8_t uart_txbuf[DMA_TX_BUFFER_SIZE] __attribute__((aligned(DMA_TX_BUFF
  *  Ring Buffer Macro
  *==============================================================================*/
 
-#define NEXT_RING_IDX(x) ((x + 1) & 0x3FF)
+#define NEXT_RING_IDX(x) ((x + 1) & (DMA_RX_BUFFER_SIZE - 1))

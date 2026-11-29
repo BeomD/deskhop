@@ -23,8 +23,12 @@
 #define START2        0x55
 #define START_LENGTH  2
 
-/* Packet Queue Definitions  */
-#define UART_QUEUE_LENGTH  256
+/* Packet Queue Definitions.
+   The UART queue is calloc'd at sizeof(uart_packet_t) per slot, and that struct
+   grew with TUNNEL_DATA_LEN, so 256 slots would cost ~25 KB of heap. 128 slots
+   still hold the tunnel's whole send window (TUNNEL_MAX_QUEUED = 64 frames) plus
+   64 slots of KVM headroom, which is what the queue is there for. */
+#define UART_QUEUE_LENGTH  128
 #define HID_QUEUE_LENGTH   128
 #define KBD_QUEUE_LENGTH   128
 #define MOUSE_QUEUE_LENGTH 512
@@ -38,8 +42,14 @@
    but with a much larger data field, so one UART frame carries far more of the file
    tunnel's payload. data[0..1] hold the 16-bit sequence number, data[2..] the bytes.
    Every other packet type keeps the default 8-byte field, so the 12-byte wire frame
-   (and therefore the USB vendor/config protocol and its descriptors) is unchanged. */
-#define TUNNEL_DATA_LEN         32
+   (and therefore the USB vendor/config protocol and its descriptors) is unchanged.
+
+   96 bytes is the largest value that still fits the RP2040's RAM comfortably:
+   the frame is then 100 bytes on the wire with a 94-byte payload (94% efficiency,
+   up from 83% at 32 bytes), while uart_packet_t grows to 98 bytes, so the shared
+   256-entry UART queue costs 25 KB instead of 8.7 KB (see FASTPATH.md for the
+   RAM budget). Values above ~128 bytes need a separate tunnel-only queue. */
+#define TUNNEL_DATA_LEN         96
 
 #define PACKET_LENGTH          (TYPE_LENGTH + PACKET_DATA_LENGTH + CHECKSUM_LENGTH)
 #define RAW_PACKET_LENGTH      (START_LENGTH + PACKET_LENGTH)

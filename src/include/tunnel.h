@@ -53,9 +53,12 @@
  *  Tunables
  *============================================================================*/
 
-/* Byte FIFOs. Must be powers of two (indexing relies on a bitmask). */
-#define TUNNEL_TX_BUF_SIZE     2048   /* host -> UART backlog */
-#define TUNNEL_RX_BUF_SIZE     2048   /* UART -> host backlog */
+/* Byte FIFOs. Must be powers of two (indexing relies on a bitmask).
+   At 7.5 Mbaud the link moves ~937 KB/s, so 8 KB is ~9 ms of slack in each
+   direction: enough to ride out a USB scheduling hiccup without stalling the
+   UART, while still leaving plenty of RAM for the rest of the firmware. */
+#define TUNNEL_TX_BUF_SIZE     8192   /* host -> UART backlog */
+#define TUNNEL_RX_BUF_SIZE     8192   /* UART -> host backlog */
 
 /* Sliding window (number of unacknowledged frames allowed in flight). The peer's
    credit is capped by TUNNEL_RX_BUF_SIZE / TUNNEL_DATA_PER_FRAME, so keep this
@@ -66,6 +69,13 @@
    16-bit sequence number. TUNNEL_DATA_LEN (packet.h) makes tunnel frames larger
    than the normal 12-byte frames. */
 #define TUNNEL_DATA_PER_FRAME  (TUNNEL_DATA_LEN - 2)
+
+/* Acknowledge from the UART receive path (core 1) every N data frames instead of
+   only from the 1 ms tunnel_task tick. The send window is a few KB, i.e. a few
+   milliseconds of wire time, so waiting up to 1 ms for a tick stalls the peer
+   for a large slice of every window (measured ~16% of the link). The periodic
+   tick is kept as a safety net for credit updates and lost acks. */
+#define TUNNEL_ACK_EVERY       8
 
 /* Retransmission timeout and how often we emit a control (ack + credit) frame.
    RTO must exceed the real ack round-trip, or the sender retransmits the whole

@@ -174,11 +174,11 @@ static void configure_rx_dma(device_t *state) {
     channel_config_set_read_increment(&config, false);
     channel_config_set_read_increment(&control_config, false);
 
-    // Read into a ringbuffer with 1024 (2^10) elements
+    // Read into a power-of-two ring buffer (DMA_RX_RING_BITS elements)
     channel_config_set_write_increment(&config, true);
     channel_config_set_write_increment(&control_config, false);
 
-    channel_config_set_ring(&config, true, 10);
+    channel_config_set_ring(&config, true, DMA_RX_RING_BITS);
 
     // The UART signals when data is avaliable
     channel_config_set_dreq(&config, DREQ_UART0_RX);

@@ -47,6 +47,10 @@ typedef struct {
 
     uint64_t          last_ctrl_us;
 
+    /* Data frames received since the last control frame we managed to queue.
+       Bumped by core 1, drained by the control frame it triggers. */
+    volatile uint8_t  ack_pending;
+
     /* Set by core 0, read by core 1 to know whether tunnel frames are ours. */
     volatile bool     active;
 
@@ -141,6 +145,7 @@ static void tunnel_reset(void) {
     tn.window_limit = TUNNEL_WINDOW;
     tn.last_send_us = 0;
     tn.last_ctrl_us = 0;
+    tn.ack_pending = 0;
     tn.banner_count = 0;
     tn.last_banner_us = 0;
     tn.host_started = false;
@@ -263,7 +268,10 @@ static void disk_drain_to_host(void) {
  *  Periodic task (core 0)
  * ========================================================================== */
 
-static void tunnel_send_ctrl(device_t *state) {
+/* Returns true when the control frame was queued. Called both from core 0 (the
+   1 ms tick) and from core 1 (the receive path, right after N data frames), so a
+   caller must not consume its "ack is owed" state when this returns false. */
+static bool tunnel_send_ctrl(device_t *state) {
     uint16_t credit = (uint16_t) (rx_free() / TUNNEL_DATA_PER_FRAME);
 
     if (credit > TUNNEL_WINDOW)
@@ -274,7 +282,7 @@ static void tunnel_send_ctrl(device_t *state) {
         .data16 = { [0] = tn.rx_next, [1] = credit },
     };
 
-    queue_try_add(&state->uart_tx_queue, &packet);
+    return queue_try_add(&state->uart_tx_queue, &packet);
 }
 
 /* Tell the local host which board role (A/B) this is, so the GUI can show the
@@ -379,10 +387,15 @@ void tunnel_task(device_t *state) {
     uint16_t credit = tn.peer_credit;
     tn.window_limit = (credit < TUNNEL_WINDOW) ? credit : TUNNEL_WINDOW;
 
-    /* 3) Periodically (re)send our own acknowledgement + credit. */
+    /* 3) Periodically (re)send our own acknowledgement + credit. This is the
+          safety net: the bulk of the acks now leave from core 1 as frames arrive
+          (see handle_tunnel_data), which removes the up-to-1 ms stall the peer
+          used to hit at the end of every send window. */
     if (now - tn.last_ctrl_us >= TUNNEL_CTRL_PERIOD_US) {
         tn.last_ctrl_us = now;
-        tunnel_send_ctrl(state);
+
+        if (tunnel_send_ctrl(state))
+            tn.ack_pending = 0;
     }
 
     /* 4) Fill the window with new frames from the pending-send buffer. */
@@ -461,6 +474,15 @@ void handle_tunnel_data(uart_packet_t *packet, device_t *state) {
     }
 
     tn.rx_next = seq + 1;
+
+    /* Ack from here (core 1) instead of waiting for the next 1 ms tunnel_task
+       tick: the peer's send window is only a few KB, so a delayed ack idles the
+       link for a measurable part of every window. If the UART queue is full the
+       counter is left standing and the frame is retried on the next receive. */
+    if (++tn.ack_pending >= TUNNEL_ACK_EVERY) {
+        if (tunnel_send_ctrl(state))
+            tn.ack_pending = 0;
+    }
 }
 
 void handle_tunnel_ctrl(uart_packet_t *packet, device_t *state) {

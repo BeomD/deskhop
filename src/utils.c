@@ -165,8 +165,8 @@ uint32_t get_ptr_delta(uint32_t current_pointer, device_t *state) {
     else
         delta = DMA_RX_BUFFER_SIZE - state->dma_ptr + current_pointer;
 
-    /* Clamp to 12 bits since it can never be bigger */
-    delta = delta & 0x3FF;
+    /* Clamp to the ring size since it can never be bigger */
+    delta = delta & (DMA_RX_BUFFER_SIZE - 1);
 
     return delta;
 }

@@ -5,7 +5,7 @@
 두 PC 는 각자 자기 쪽 Pico 와 **USB CDC(가상 시리얼)** 로만 대화합니다.
 
 ```
- PC A ──USB CDC── Pico A ──UART(6 Mbps, 절연)── Pico B ──USB CDC── PC B
+ PC A ──USB CDC── Pico A ──UART(7.5 Mbps, 절연)── Pico B ──USB CDC── PC B
         (바이트 파이프)                                  (바이트 파이프)
 ```
 
@@ -36,9 +36,10 @@ cmake --build build -j
 
 빌드 후 **양쪽 보드 모두** 새 펌웨어로 업데이트해야 합니다.
 (RAM 여유가 부족하다는 링커 오류가 나면 `src/include/tunnel.h` 의
-`TUNNEL_TX_BUF_SIZE`/`TUNNEL_RX_BUF_SIZE` 를 1024 로 줄이거나,
-`src/include/packet.h` 의 `TUNNEL_DATA_LEN` 을 줄여 `uart_packet_t`(그리고
-UART 송신 큐 항목) 크기를 낮추세요.)
+`TUNNEL_TX_BUF_SIZE`/`TUNNEL_RX_BUF_SIZE` 를 4096 으로 줄이거나,
+`src/include/packet.h` 의 `TUNNEL_DATA_LEN` 을 64 로 줄여 `uart_packet_t`(그리고
+UART 송신 큐 항목) 크기를 낮추세요. 현재 빌드는 정적 RAM 79%를 쓰고,
+큐는 `calloc` 이므로 남은 54 KB 힙에서 약 20 KB를 사용합니다.)
 
 ## 사용법 (GUI)
 
@@ -101,12 +102,12 @@ KeyTyper tunnel send COM7 C:\a.zip C:\b폴더 C:\c.iso
 ## 프로토콜 요약
 
 **UART 프레임**: 일반 패킷은 기존 12바이트 프레임(시작 2 + 타입 1 + 데이터 8 + 체크섬 1)을
-그대로 쓰고, 터널 데이터만 데이터 필드를 키운 **36바이트 프레임**을 씁니다.
+그대로 쓰고, 터널 데이터만 데이터 필드를 키운 **100바이트 프레임**을 씁니다.
 
-- `TUNNEL_DATA_MSG`: `data[0..1]` = 16-bit 시퀀스, `data[2..31]` = 30 바이트 페이로드
+- `TUNNEL_DATA_MSG`: `data[0..1]` = 16-bit 시퀀스, `data[2..97]` = 94 바이트 페이로드
 - `TUNNEL_CTRL_MSG`: `data[0..1]` = 누적 ACK(다음 기대 시퀀스), `data[2..3]` = 크레딧(수신 버퍼 여유, 프레임 수)
 
-> 프레임 길이는 타입에 따라 달라집니다(`packet_data_length()`): 터널 데이터만 32바이트
+> 프레임 길이는 타입에 따라 달라집니다(`packet_data_length()`): 터널 데이터만 96바이트
 > 데이터 필드(`TUNNEL_DATA_LEN`), 나머지는 8바이트입니다. 그래서 USB 벤더/설정
 > 프로토콜과 그 디스크립터는 바뀌지 않습니다.
 
@@ -156,15 +157,20 @@ UART 한 홉에서 프레임이 흘러나가면 META_ACK/DONE_ACK 가 유실될 
 
 ## 성능과 한계
 
-- 병목은 **UART 6 Mbps** 입니다. 터널 프레임은 36바이트 중 30바이트가 페이로드(≈83%)
-  이므로, CTRL·KVM 트래픽과 ARQ 왕복 지연을 감안하면 실효 **300~550 KB/s** 정도를
-  기대할 수 있습니다.
+- 링크는 **UART 7.5 Mbps**(clk_peri 120 MHz ÷ 16 = PL011 한계)이고, 터널 프레임은
+  100바이트 중 94바이트가 페이로드(≈94%)입니다. ACK은 수신 경로(core 1)에서
+  8프레임마다 즉시 나가므로 창이 비는 시간이 거의 없습니다. 이론상 **~880 KB/s**,
+  실효 **700~850 KB/s** 를 기대할 수 있습니다. (상한은 RP2040의 USB Full-Speed로
+  약 1.19 MB/s 이론 / 0.85~1.0 MB/s 실효이며, 그 이상은 USB HS가 필요합니다.)
   (`src/include/packet.h` 의 `TUNNEL_DATA_LEN` 로 페이로드 크기를, `src/include/serial.h`
-  의 `SERIAL_BAUDRATE` 로 속도를 조정하며, clk_peri 120 MHz 기준 이론상 최대는
-  7.5 Mbps 입니다. 절연 아이솔레이터 정격은 10 Mbps 입니다.)
+  의 `SERIAL_BAUDRATE` 로 속도를 조정합니다. 절연 아이솔레이터는 ADuM1201BR 10 Mbps /
+  ISO7721 100 Mbps 이므로 7.5 Mbps는 여유가 있습니다. **양쪽 보드를 같은 빌드로**
+  올려야 합니다 — 프레임 길이는 와이어 프로토콜의 일부입니다.)
 - KVM 입력과 대역을 공유하므로, 터널은 UART 송신 큐의 64개 슬롯까지만 사용해
   키보드/마우스 지연을 억제합니다. 파일 전송 중에도 입력은 동작합니다.
 - 큰 파일도 되지만, GB 단위는 시간이 오래 걸립니다. 소·중형 파일에 적합합니다.
+- 속도를 더 올리는 방법(펌웨어 튜닝으로 약 2배, 압축/델타, Pico 2·HS 브리지)은
+  [`FASTPATH.md`](FASTPATH.md) 에 정리되어 있습니다.
 
 ## 문제 해결
 

@@ -17,11 +17,15 @@
  *  Constants
  *==============================================================================*/
 
-/* UART link between the two boards. With clk_peri running at 120 MHz
-   (see initial_setup), 6 Mbaud divides exactly and is the highest value with
-   comfortable margin under the ADuM1201BR/ISO7721 isolator's 10 Mbps rating.
-   The RP2040 PL011 absolute ceiling is clk_peri / 16 = 7.5 Mbaud. */
-#define SERIAL_BAUDRATE   6000000
+/* UART link between the two boards. clk_peri runs at 120 MHz (see initial_setup),
+   so the RP2040 PL011 ceiling is clk_peri / 16 = 7.5 Mbaud, and 7.5 Mbaud divides
+   exactly (divisor 16.0, zero fractional error).
+
+   7.5 Mbps is the top of what the link can do without moving to a PIO transmitter;
+   it is also under the 10 Mbps rating of the ADuM1201BR isolator (the preferred
+   ISO7721 is rated 100 Mbps), so no isolator swap is needed for this step.
+   Both boards must run the same SERIAL_BAUDRATE: the UART is not auto-bauding. */
+#define SERIAL_BAUDRATE   7500000
 #define SERIAL_DATA_BITS  8
 #define SERIAL_PARITY     UART_PARITY_NONE
 #define SERIAL_STOP_BITS  1

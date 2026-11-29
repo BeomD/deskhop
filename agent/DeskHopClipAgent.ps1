@@ -8,10 +8,12 @@
     기존 Transfer.exe(Go)와는 별개의 프로그램이며, 동시에 실행할 수 없습니다.
     COM 포트를 배타 점유하기 때문입니다(자세한 내용은 README.md).
 
-    실행:
+    보통은 직접 실행하지 않는다. 켜기/끄기는 토글 스크립트를 쓴다:
+        wscript .\DeskHopClip.vbs                                  # 켜짐/꺼짐 토글
+        powershell -File .\DeskHopClipToggle.ps1 -Action Stop      # 끄기
+
+    직접 실행:
         powershell -NoProfile -ExecutionPolicy Bypass -File .\DeskHopClipAgent.ps1
-    숨김 실행(권장):
-        wscript .\DeskHopClip.vbs
 
     진단:
         .\DeskHopClipAgent.ps1 -SelfTest          # 프레이밍/CRC 자체 검사
@@ -31,6 +33,10 @@ param(
     # 클립보드 폴링 주기(ms)
     [int]$PollMs = 250,
 
+    # 시작 시점에 이미 복사되어 있던 내용을 상대에게 밀어넣지 않는다.
+    # '켜자마자 상대 클립보드가 덮어써지는' 사고를 막기 위한 기본값이다.
+    [switch]$SendCurrent,
+
     # 트레이 없이 콘솔에서만 동작
     [switch]$NoTray,
 
@@ -49,6 +55,7 @@ $ErrorActionPreference = 'Stop'
 #   crc32 는 type/flags/len/payload 전체를 덮는다.
 $script:TUN_HELLO     = [byte]0x01
 $script:TUN_HELLO_ACK = [byte]0x02
+$script:TUN_BYE       = [byte]0x03   # 정상 종료 통보(상대 즉시 회색 전환)
 $script:TUN_CLIP_TEXT = [byte]0x20   # 이 에이전트가 정의한 타입(Go 앱에는 없음)
 
 $script:ROLE_UNKNOWN = [byte]0xFF
@@ -70,6 +77,7 @@ $script:myOrigin      = [byte]1    # 에코 루프 방지용 송신자 ID
 $script:connected     = $false
 $script:syncEnabled   = $true
 $script:quit          = $false
+$script:quitEvent     = $null      # 외부(토글)에서 정상 종료를 요청하는 이벤트
 $script:reenumerate   = $false
 $script:lastText      = $null      # 마지막으로 관찰/적용한 클립보드 텍스트
 $script:lastCore      = $null      # 위 값의 꼬리 개행 제거본(비교 전용)
@@ -221,9 +229,62 @@ namespace DeskHop
 '@
 
 function Initialize-Native {
-    if (-not ('DeskHop.Codec' -as [type])) {
-        Add-Type -TypeDefinition $script:CSharpSource -Language CSharp -ErrorAction Stop
+    if ('DeskHop.Codec' -as [type]) { return }
+
+    if (-not (Test-Path -LiteralPath $script:AppRoot)) {
+        try { New-Item -ItemType Directory -Path $script:AppRoot -Force | Out-Null } catch { }
     }
+
+    # 매번 C# 을 컴파일하면 0.4초쯤 걸린다. '필요할 때만 켜는' 사용 방식에서는
+    # 그 지연이 매번 눈에 띄므로, 소스 해시를 이름으로 한 DLL 을 써서 두 번째부터는
+    # 바로 로드한다. 아래 어느 단계든 실패하면 메모리 컴파일로 되돌아간다.
+    $hash = ''
+    try {
+        $sha    = [System.Security.Cryptography.SHA256]::Create()
+        $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($script:CSharpSource))
+        $hash   = ([BitConverter]::ToString($digest) -replace '-', '').Substring(0, 12)
+        $sha.Dispose()
+    } catch { }
+
+    if ($hash -and (Test-Path -LiteralPath $script:AppRoot)) {
+        $dll = Join-Path $script:AppRoot ('DeskHopProto_{0}.dll' -f $hash)
+
+        if (Test-Path -LiteralPath $dll) {
+            try {
+                Add-Type -Path $dll -ErrorAction Stop
+                if ('DeskHop.Codec' -as [type]) { return }
+            } catch {
+                # 순상되었거나 다른 프로그램이 잡고 있다 → 아래에서 다시 만든다
+                try { Remove-Item -LiteralPath $dll -Force -ErrorAction SilentlyContinue } catch { }
+            }
+        }
+
+        # 임시 이름으로 컴파일한 뒤 옮긴다. 절반만 써진 파일이 최종 이름을 갖지 않게 하기 위함.
+        $tmp = $dll + '.tmp'
+        try {
+            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+            Add-Type -TypeDefinition $script:CSharpSource -Language CSharp -OutputAssembly $tmp -ErrorAction Stop
+            Move-Item -LiteralPath $tmp -Destination $dll -Force -ErrorAction Stop
+            Add-Type -Path $dll -ErrorAction Stop
+
+            if ('DeskHop.Codec' -as [type]) {
+                # 예전 소스로 만든 DLL 정리(사용 중이라 지워지지 않으면 그냥 넘어간다)
+                try {
+                    Get-ChildItem -LiteralPath $script:AppRoot -Filter 'DeskHopProto_*.dll' -ErrorAction SilentlyContinue |
+                        Where-Object { $_.FullName -ne $dll } |
+                        Remove-Item -Force -ErrorAction SilentlyContinue
+                } catch { }
+                return
+            }
+        } catch {
+            try { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } } catch { }
+        }
+    }
+
+    # 마지막 수단: 메모리에서 컴파일.
+    # 위 단계에서 타입이 이미 올라왔다면 다시 컴파일하면 오류가 난다.
+    if ('DeskHop.Codec' -as [type]) { return }
+    Add-Type -TypeDefinition $script:CSharpSource -Language CSharp -ErrorAction Stop
 }
 
 # =============================================================================
@@ -256,11 +317,16 @@ function Write-Log {
 }
 
 function Show-Balloon {
-    param([string]$Text)
+    param(
+        [string]$Text,
+        [switch]$Force
+    )
 
     if (-not $script:ni) { return }
     $now = Get-Date
-    if (($now - $script:lastBalloon).TotalMilliseconds -lt 30000) { return }
+    if (-not $Force) {
+        if (($now - $script:lastBalloon).TotalMilliseconds -lt 30000) { return }
+    }
     $script:lastBalloon = $now
     try {
         $script:ni.BalloonTipTitle = 'DeskHop 클립보드'
@@ -355,6 +421,16 @@ function Get-TextCore {
     return $Text.TrimEnd([char[]]@("`r", "`n"))
 }
 
+function Set-ClipboardBaseline {
+    # 지금 클립보드에 있는 내용을 '이미 본 내용'으로 등록한다.
+    # 이렇게 하면 다음 폴링에서 변경으로 판정되지 않아 상대에게 전송되지 않는다.
+    try {
+        $cur = Get-Clipboard -Raw -ErrorAction Stop
+        $script:lastText = $cur
+        $script:lastCore = Get-TextCore $cur
+    } catch { }
+}
+
 function Apply-RemoteText {
     param([string]$Text)
 
@@ -420,6 +496,16 @@ function Handle-Frame {
 
     $type = $Frame.Type
     $payload = $Frame.Payload
+
+    if ($type -eq $script:TUN_BYE) {
+        # 상대가 정상 종료했다. 6초 타임아웃을 기다리지 않고 바로 반영한다.
+        if ($script:connected) {
+            $script:connected = $false
+            Write-Log '상대가 종료했습니다 — 대기 상태로 전환'
+            Update-Tray
+        }
+        return
+    }
 
     if ($type -eq $script:TUN_HELLO) {
         if ($payload.Length -ge 1) { $script:peerRole = $payload[0] }
@@ -505,7 +591,7 @@ function Test-DeskHopPort {
     param(
         [string]$Name,
         [int]$BaudRate,
-        [int]$TimeoutMs = 800
+        [int]$TimeoutMs = 450
     )
 
     $sp = New-Object System.IO.Ports.SerialPort
@@ -590,7 +676,7 @@ function Connect-DeskHop {
 
     foreach ($name in $candidates) {
         Write-Log "포트 확인: $name"
-        $found = Test-DeskHopPort -Name $name -BaudRate $Baud -TimeoutMs 800
+        $found = Test-DeskHopPort -Name $name -BaudRate $Baud -TimeoutMs 450
         if ($null -eq $found) { continue }
 
         $script:port     = $found.SerialPort
@@ -682,8 +768,9 @@ function Initialize-Tray {
     $script:syncItem.add_CheckedChanged({
         $script:syncEnabled = $script:syncItem.Checked
         if ($script:syncEnabled) {
-            $script:lastText = $null      # 재개하면 현재 클립보드를 다시 대상으로 삼는다
-            $script:lastCore = $null
+            # 다시 켤 때 현재 클립보드를 밀어넣지 않는다.
+            # 필요하면 '지금 클립보드 보내기'로 명시적으로 보낸다.
+            Set-ClipboardBaseline
         }
         Write-Log ('클립보드 동기화: ' + $(if ($script:syncEnabled) { '켜짐' } else { '꺼짐' }))
         Update-Tray
@@ -833,12 +920,32 @@ try {
     }
 
     Write-Log '=== 에이전트 시작 ==='
-    Write-Log ("설정: Baud={0} MaxKb={1} PollMs={2}" -f $Baud, $MaxKb, $script:PollMs)
+    Write-Log ("설정: Baud={0} MaxKb={1} PollMs={2} SendCurrent={3}" -f $Baud, $MaxKb, $script:PollMs, [bool]$SendCurrent)
 
     if (-not $NoTray) { Initialize-Tray }
 
+    # 외부(DeskHopClipToggle)에서 정상 종료를 요청할 수 있게 해 둔다.
+    # 같은 이름의 이벤트가 살아 있으면 즉시 종료되는 일이 없도록 Reset() 한다.
+    try {
+        $script:quitEvent = New-Object System.Threading.EventWaitHandle -ArgumentList @(
+            $false,
+            [System.Threading.EventResetMode]::ManualReset,
+            'Local\DeskHopClipQuit'
+        )
+        $script:quitEvent.Reset()
+    } catch {
+        Write-Log "종료 이벤트 생성 실패(토글 종료 불가): $($_.Exception.Message)"
+    }
+
+    # 켜자마자 상대 클립보드를 덮어쓰지 않도록, 시작 시점 내용은 전송 대상에서 제외한다.
+    if (-not $SendCurrent) {
+        Set-ClipboardBaseline
+        Write-Log '시작 시점 클립보드는 보내지 않습니다 (필요하면 트레이에서 [지금 클립보드 보내기])'
+    }
+
     if (-not (Connect-DeskHop)) {
         Write-Log '초기 연결 실패 — 5초마다 재시도합니다'
+        Show-Balloon 'DeskHop 보드를 찾지 못했습니다. Transfer.exe 등이 COM 포트를 잡고 있지 않은지 확인하세요.' -Force
     }
 
     $nextHeartbeat = Get-Date
@@ -848,6 +955,12 @@ try {
     $rxBuffer      = New-Object byte[] 65536
 
     while (-not $script:quit) {
+
+        # 외부 종료 요청(토글) 확인
+        if ($null -ne $script:quitEvent -and $script:quitEvent.WaitOne(0)) {
+            Write-Log '외부 종료 요청을 받았습니다'
+            break
+        }
 
         # 트레이 메뉴/아이콘 메시지 처리 (창이 없으므로 직접 펌프한다)
         if (-not $NoTray) {
@@ -923,6 +1036,12 @@ try {
         }
 
         Start-Sleep -Milliseconds 20
+    }
+
+    # 상대에게 정상 종료를 알린다. 이게 없으면 상대는 6초 뒤에야 회색으로 바뀐다.
+    if ($script:connected -and $null -ne $script:port -and $script:port.IsOpen) {
+        [void](Send-Frame -Type $script:TUN_BYE -Payload ([byte[]]@($script:myRole)))
+        Start-Sleep -Milliseconds 60
     }
 
     Write-Log '=== 에이전트 종료 ==='

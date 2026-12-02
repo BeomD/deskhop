@@ -62,6 +62,68 @@ dmesg | grep -iE 'dwc2|musb|drd|udc'   # UDC 드라이버가 잡혔는지
 
 ---
 
+## 2b. 보드 1대 구성 — OTG 포트가 2개면
+
+§1 의 보드 2대를 **1대로** 줄일 수 있다. 이더넷 케이블도, 두 번째 OS 도 필요 없다.
+단, **공짜가 아니다.**
+
+```text
+ PC A ══USB3.1 Type-C(device)══ [ A7Z 1대 ] ══USB2.0 Type-C(device)══ PC B
+           └─ ffs-bridge 인스턴스 2개가 127.0.0.1 TCP 로 서로 잇는다 ─┘
+```
+
+| | 보드 2대 (§1~§8) | **보드 1대 (여기)** |
+|---|---|---|
+| 성립 조건 | 보드마다 UDC ≥ 1 | **UDC ≥ 2** (`ls /sys/class/udc`) |
+| 부품 | $72~78 | **$30 전후** (보드 1 + 케이블 2 + SD) |
+| 속도 | 25~35 MB/s | **25~30 MB/s** — USB2 포트가 병목 |
+| 절연 | **있음**(이더넷 트랜스포머) | **없음** (두 PC GND 가 보드에서 만남) |
+| 위험 | 낮음 | 전원·접지 확인 필요 |
+
+### 왜 코드가 그대로인가
+
+`ffs-bridge` 는 이미 "한쪽 USB ↔ TCP" 브리지다. 인스턴스 2개를 같은 보드에서 돌리고 TCP 를
+loopback 으로 묶으면 끝이다. loopback 사본 비용은 30 MB/s 에서 CPU 1~2% 다.
+
+```bash
+sudo ./dh-dual.sh --setup-only    # UDC 2개 확인 → gadget 2개 생성 → 실행 명령만 출력
+sudo ./dh-dual.sh                 # 두 데몬 실행 (Ctrl-C 종료)
+sudo ./dh-dual.sh --cleanup       # 정리
+```
+
+인스턴스만 분리한다:
+
+| | A (PC A 쪽) | B (PC B 쪽) |
+|---|---|---|
+| gadget | `usb_gadget/dhbridge` | `usb_gadget/dhbridge2` |
+| 함수 | `functions/ffs.dh` | `functions/ffs.dh2` |
+| 마운트 | `/dev/ffs-dh` | `/dev/ffs-dh2` |
+| UDC | `--udc-a` | `--udc-b` |
+
+> **functionfs 의 mount source 는 configfs 함수 이름 `ffs.<name>` 의 `<name>` 과 같아야 한다.**
+> 두 인스턴스가 같은 이름을 쓰면 두 번째 마운트가 첫 인스턴스를 잡아 깨진다.
+> 그래서 `--ffs-name dh` / `--ffs-name dh2` 로 구분한다.
+
+### A7Z 사실 확인 (Radxa 문서 기준)
+
+| 포트 | 기본 역할 | device 로 쓰려면 |
+|---|---|---|
+| USB 2.0 Type-C (전원·FEL 겸용) | **device 기본** | 그대로 |
+| USB 3.1 Type-C (DP Alt) | host 기본 | `rsetup` → Overlays 로 OTG 활성 |
+
+- **SuperSpeed 는 이득이 없다.** 반대쪽이 USB2 라 `min(SS, HS) = HS` 다. 총합은 여전히 HS.
+- **절연을 잃는다.** 보드 2대가 이더넷 트랜스포머로 공짜로 얻던 1.5 kV 가 사라진다.
+  두 PC 가 같은 말티탭이면 실무상 무해하지만, 다른 회로·배터리 노트북이면 접지 루프와
+  VBUS 역류가 생긴다(§1 전원 주의, §9-3). 되살리려면 HS 쪽에 USB 절연(ISOUSB211 등 $20~30)
+  + 자체 PSU 가 필요한데, 그러면 2대 구성과 값이 비슷해진다.
+- **전원**: 브리지 부하에서 A733 급은 2~4 W. PC USB2 포트(500 mA)로는 아슬아슬하므로
+  **PC B 를 USB3 포트(900 mA)에** 꽂는다. 부족하면 자체 PSU(`dh-setup.sh --power self`).
+
+> 판단 기준: **보드가 이미 있고 두 포트가 다 device 로 뜨는 걸 확인했다** → 1대 구성.
+> 보드를 아직 안 샀고 절연이 중요하다 → 2대 구성(§1). 값은 비슷하고 위험이 적다.
+
+---
+
 ## 3. 설치 (보드 1대에서)
 
 ```bash
@@ -239,6 +301,10 @@ C안(2.5GbE 동글 2개, $40~60, 0줄, 250 MB/s)이 압도적으로 낫다.
 10. **OS descriptor 는 자동 폴백** — 커널이 거부하면 `--no-os-desc` 로 다시 뜬다(치명적이지 않음).
 11. **부팅 순서** — 보드가 부팅을 끝낸 뒤 케이블을 꽂는다. 반대로 하면 열거 실패 후 재시도가 없다.
 12. **데이터는 SD 카드를 지나지 않는다** — 메모리→USB 이므로 SD 속도는 무관하다.
+13. **1대 구성에서 `--ffs-name` 중복** — 두 번째 mount 가 첫 인스턴스를 잡아 엉뚱한 gadget 에 붙는다.
+    `dh-dual.sh` 는 `dh`/`dh2` 로 자동 분리한다.
+14. **1대 구성에서 UDC 순서는 물리 포트와 무관** — A/B 가 바뀌면 `--udc-a`/`--udc-b` 를 맞바꾼다.
+    USB3.1 포트를 device 로 바꿨는데 `ls /sys/class/udc` 에 새 항목이 안 늘면 DT overlay 미적용이다.
 
 ---
 
@@ -269,7 +335,8 @@ C안(2.5GbE 동글 2개, $40~60, 0줄, 250 MB/s)이 압도적으로 낫다.
 | 파일 | 역할 |
 |---|---|
 | `ffs-bridge.c` | FunctionFS 데몬(714줄). descriptor · ep0 · URB 큐 · TCP relay · 루프백 |
-| `dh-setup.sh` | configfs gadget + 보드 사이 정적 IP (재실행 안전) |
+| `dh-setup.sh` | configfs gadget + 보드 사이 정적 IP (재실행 안전). `--name/--fn/--ffs/--power` 로 인스턴스 분리 |
+| `dh-dual.sh` | **보드 1대(OTG 2개)** 로 양쪽을 한번에 — gadget 2개 + 데몬 2개 |
 | `ffs-bridge.service` | systemd 유닛 (`/etc/default/ffs-bridge` 로 역할 지정) |
 | `99-deskhop-webusb.rules` | Linux PC udev (WebUSB 접근) |
 | `bulkbench.html` | **T1 측정기** — USB 경로만, 앱 없이 |

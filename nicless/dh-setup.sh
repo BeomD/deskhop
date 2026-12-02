@@ -2,7 +2,7 @@
 # dh-setup.sh — "NIC 없는" USB vendor-bulk 브리지 준비
 #
 #   한 일만 한다:
-#     1) configfs 에 gadget/function(ffs.dh) 을 만든다  (UDC 바인딩은 ffs-bridge 가 한다)
+#     1) configfs 에 gadget/function(ffs.<FN>) 을 만든다  (UDC 바인딩은 ffs-bridge 가 한다)
 #     2) 보드 사이 1GbE 에 정적 IP / jumbo frame 을 준다 (--net)
 #     3) 재실행에 안전하다 (systemd ExecStartPre 로 매번 불려도 된다)
 #
@@ -14,34 +14,47 @@
 # 보드 1대에서 양쪽(OTG 2개)을 동시에 돌릴 때는 인스턴스를 분리해 두 번 실행:
 #   sudo ./dh-setup.sh --name dhbridge --fn dh  --ffs /dev/ffs-dh
 #   sudo ./dh-setup.sh --name dhbridge2 --fn dh2 --ffs /dev/ffs-dh2
+#
+# 옵션:
+#   --name N    gadget 디렉터이름 (기본 dhbridge)
+#   --fn N      함수 인스턴스 이름 = functionfs mount source (기본 dh)
+#   --ffs DIR   functionfs 마운트 지점 (기본 /dev/ffs-dh)
+#   --power P   bus(기본, PC 포트에서 급전) | self(자체 PSU) — descriptor 의 bmAttributes
 
 set -euo pipefail
 
 GDIR_NAME=dhbridge          # /sys/kernel/config/usb_gadget/<이름>
 FN=dh                       # 함수 인스턴스 이름 → functions/ffs.<FN>, mount source
 FFS_DIR=/dev/ffs-dh
-GADGET=/sys/kernel/config/usb_gadget/$GDIR_NAME
 ROLE=a
 IFACE=""
 LOCAL_CIDR=""
 DO_NET=0
 DO_UNINSTALL=0
+POWER=bus                  # bus(기본) = PC 포트에서 급전 / self = 자체 PSU
 
 usage() {
-	sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
+		--name)      GDIR_NAME=$2; shift 2 ;;
+		--fn)        FN=$2; shift 2 ;;
+		--ffs)       FFS_DIR=$2; shift 2 ;;
 		--role)      ROLE=$2; shift 2 ;;
 		--iface)     IFACE=$2; shift 2 ;;
 		--local)     LOCAL_CIDR=$2; shift 2 ;;
 		--net)       DO_NET=1; shift ;;
+		--power)     POWER=$2; shift 2 ;;
 		--uninstall) DO_UNINSTALL=1; shift ;;
 		-h|--help)   usage; exit 0 ;;
 		*) echo "알 수 없는 인자: $1" >&2; exit 2 ;;
 	esac
 done
+
+GADGET=/sys/kernel/config/usb_gadget/$GDIR_NAME
+FUNC=functions/ffs.$FN
 
 [ "$(id -u)" = 0 ] || { echo "root 로 실행하세요" >&2; exit 1; }
 
@@ -55,9 +68,9 @@ unbind_udc() {
 
 teardown() {
 	unbind_udc
-	[ -L "$GADGET/configs/c.1/ffs.dh" ] && rm -f "$GADGET/configs/c.1/ffs.dh"
+	[ -L "$GADGET/configs/c.1/ffs.$FN" ] && rm -f "$GADGET/configs/c.1/ffs.$FN"
 	umount "$FFS_DIR" 2>/dev/null || true
-	rmdir "$GADGET/functions/ffs.dh" 2>/dev/null || true
+	rmdir "$GADGET/functions/ffs.$FN" 2>/dev/null || true
 	rmdir "$GADGET/configs/c.1/strings/0x409" 2>/dev/null || true
 	rmdir "$GADGET/configs/c.1" 2>/dev/null || true
 	rmdir "$GADGET/strings/0x409" 2>/dev/null || true
@@ -105,11 +118,18 @@ echo "DH bulk bridge (no NIC)"    > strings/0x409/product
 
 mkdir -p configs/c.1/strings/0x409
 echo "bulk"                       > configs/c.1/strings/0x409/configuration
-echo 0xc0                         > configs/c.1/bmAttributes   # self-powered
-echo 0x32                         > configs/c.1/MaxPower       # 100 mA
+# bmAttributes: 0x80=bus-powered, 0xc0=self-powered
+# MaxPower 는 2mA 단위. 250=500mA(USB2 상한), 50=100mA
+# 기본은 bus-powered(보드가 PC 포트에서 급전받는 구성) — 실제 급전 방식과 다르게 선언하면
+# 호스트가 포트 전류를 제한하거나 경고한다.
+if [ "$POWER" = self ]; then
+	echo 0xc0 > configs/c.1/bmAttributes;  echo 0x32 > configs/c.1/MaxPower
+else
+	echo 0x80 > configs/c.1/bmAttributes;  echo 0xfa > configs/c.1/MaxPower
+fi
 
-mkdir -p functions/ffs.dh
-[ -L configs/c.1/ffs.dh ] || ln -s functions/ffs.dh configs/c.1/
+mkdir -p "$FUNC"
+[ -L "configs/c.1/ffs.$FN" ] || ln -s "$FUNC" configs/c.1/
 
 # ------------------------------------------------------------------ 2) 망
 if [ "$DO_NET" = 1 ]; then
@@ -126,7 +146,13 @@ if [ "$DO_NET" = 1 ]; then
 fi
 
 echo
-echo "gadget 준비 완료: $GADGET"
+echo "gadget 준비 완료: $GADGET (functions/ffs.$FN → $FFS_DIR)"
 echo "  다음: ffs-bridge --role $ROLE$([ "$ROLE" = b ] && echo ' --peer 10.77.0.1:5555' || echo ' --listen 5555') \\"
-echo "                    --gadget $GADGET"
+echo "                    --gadget $GADGET \\"
+echo "                    --ffs $FFS_DIR --ffs-name $FN"
 echo "  (UDC 바인딩은 ffs-bridge 가 descriptor 를 쓴 뒤에 한다)"
+if [ "$DO_NET" = 0 ]; then
+echo
+echo "  보드 1대에서 양쪽을 동시에 돌리려면 반대쪽 인스턴스를 하나 더:"
+echo "    sudo $0 --name ${GDIR_NAME}2 --fn ${FN}2 --ffs ${FFS_DIR}2"
+fi

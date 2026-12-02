@@ -34,9 +34,14 @@
  * defined as HID_KEY_<something>
  *
  * In addition, there is an optional modifier you can use for the hotkey
- * switching. Currently, it's set to LEFT CTRL, you can change it by
- * redefining HOTKEY_MODIFIER here from KEYBOARD_MODIFIER_LEFTCTRL to something
+ * switching. Currently, it's set to LEFT CTRL + LEFT ALT, you can change it by
+ * redefining HOTKEY_MODIFIER here from
+ * (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_LEFTALT) to something
  * else (check file referenced below) or HID_KEY_NONE.
+ *
+ * NOTE: all modifiers listed in HOTKEY_MODIFIER must be held down for the
+ * hotkey to trigger, so adding ALT (as done here) means plain Ctrl + Tab no
+ * longer switches outputs.
  *
  * If you do not want to use a key for switching outputs, you may be tempted
  * to select HID_KEY_NONE here as well; don't do that! That code appears in many
@@ -47,7 +52,7 @@
  *
  * */
 
-#define HOTKEY_MODIFIER  (KEYBOARD_MODIFIER_LEFTCTRL)
+#define HOTKEY_MODIFIER  (KEYBOARD_MODIFIER_LEFTCTRL | KEYBOARD_MODIFIER_LEFTALT)
 #define HOTKEY_TOGGLE    HID_KEY_TAB
 
 /**================================================== *

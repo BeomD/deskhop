@@ -122,6 +122,36 @@ sudo ./dh-dual.sh --cleanup       # 정리
 > 판단 기준: **보드가 이미 있고 두 포트가 다 device 로 뜨는 걸 확인했다** → 1대 구성.
 > 보드를 아직 안 샀고 절연이 중요하다 → 2대 구성(§1). 값은 비슷하고 위험이 적다.
 
+### USB3.1(SuperSpeed)로 붙이면 빨라지나? — 그 구간만 빨라진다
+
+| 구간 | 가능한 최고 |
+|---|---:|
+| PC A ↔ A7Z (SS 5 Gbps) | 300~400 MB/s |
+| A7Z 내부 (memcpy + TCP loopback) | 수 GB/s (병목 아님) |
+| **A7Z ↔ PC B (USB2 HS)** | **25~30 MB/s** |
+| **끝에서 끝** | **25~30 MB/s** |
+
+이유는 단순하다. 두 구간이 직렬이고 전송률은 `min()` 이다. 반대쪽이 USB2 인 한
+SS 포트는 **속도를 주지 않는다** (포트 **개수**를 주기 때문에 1대 구성이 성립할 뿐).
+
+또한 **현재 데몬은 SS 를 광고하지 않는다.** descriptor 플래그가
+`FUNCTIONFS_HAS_FS_DESC | FUNCTIONFS_HAS_HS_DESC` 뿐이므로, SS 포트에 꽂아도
+**480M 으로 붙는다.** SS 로 올리려면 다음이 필요하다:
+
+| 항목 | 내용 |
+|---|---|
+| device descriptor | `bcdUSB = 0x0300` |
+| SS descriptor 블롭 | `FUNCTIONFS_HAS_SS_DESC` + config/interface/endpoint(bulk 1024 B) + **endpoint companion**(`bMaxBurst≥1`) |
+| BOS | 합성 계층이 붙여줌(유저스페이스 작업 불필요) |
+| 포트/DT | `dr_mode=peripheral`, `maximum-speed=super-speed` |
+| PC 쪽 | USB3 포트 + `lsusb -t` 에서 `5000M` 확인 |
+
+설령 SS 로 붙여도 **그다음 병목은 앱**이다: WebUSB `transferIn` 1회 크기,
+JS CRC32, File System Access 쓰기 → 브라우저로 300 MB/s 는 사실상 불가능하다(10~20 MB/s대).
+
+> 정리: **양쪽 다 SS device 포트**인 구성(보드 2대 + SS 절연)이 아니면 SS 는 의미가 없다.
+> 그 구성은 이미 커스텀 브리지 영역이고, 같은 돈이면 2.5GbE(250 MB/s, 0줄)가 낫다.
+
 ---
 
 ## 3. 설치 (보드 1대에서)

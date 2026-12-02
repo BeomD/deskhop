@@ -21,6 +21,13 @@
  *   - Windows 바인딩: MS OS 1.0 확장 compat ID("WINUSB")를 실어 보낸다.
  *     커널이 이 배치를 거부하면 자동으로 빼고 재시도하며, 그때는 Zadig 1회 필요.
  *
+ *   - **SuperSpeed 는 광고하지 않는다.** descriptor 플래그가 FS|HS 뿐이므로,
+ *     SS 지원 UDC(예: A733 의 USB3.1 Type-C)에 꽂아도 480M(HS)으로 붙는다.
+ *     SS 로 올리려면 bcdUSB 0x0300 + FUNCTIONFS_HAS_SS_DESC 블록
+ *     (bulk 1024B + endpoint companion, bMaxBurst>=1)을 추가해야 한다.
+ *     다만 이 브리지의 반대쪽이 USB2 라 end-to-end 는 HS 로 상한이 정해지므로
+ *     지금은 구현하지 않았다. README §2b 참고.
+ *
  * 사용
  *   ffs-bridge --role a --listen 5555 --ffs /dev/ffs-dh
  *   ffs-bridge --role b --peer 10.77.0.1:5555 --ffs /dev/ffs-dh

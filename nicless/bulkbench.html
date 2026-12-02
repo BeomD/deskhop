@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>DH bulk bench — USB 경로만 측정</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+         background:#111; color:#ddd; margin:0; padding:24px; max-width:920px; }
+  h1 { font-size:15px; font-weight:600; letter-spacing:.02em; margin:0 0 4px; }
+  p.sub { color:#888; margin:0 0 20px; }
+  button { font:inherit; background:#242424; color:#eee; border:1px solid #3a3a3a;
+           border-radius:6px; padding:7px 14px; cursor:pointer; }
+  button:hover:not(:disabled) { background:#2e2e2e; }
+  button:disabled { opacity:.45; cursor:default; }
+  table { border-collapse:collapse; width:100%; margin:14px 0; }
+  th, td { text-align:left; padding:5px 10px; border-bottom:1px solid #262626; }
+  th { color:#777; font-weight:500; }
+  td.n { text-align:right; font-variant-numeric:tabular-nums; }
+  #log { background:#0c0c0c; border:1px solid #262626; border-radius:6px;
+         padding:10px 12px; height:190px; overflow:auto; white-space:pre-wrap; color:#9a9; }
+  .ok { color:#5c5; } .warn { color:#db5; } .bad { color:#e66; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0; }
+  select { font:inherit; background:#242424; color:#eee; border:1px solid #3a3a3a;
+           border-radius:6px; padding:6px 8px; }
+</style>
+
+<h1>DH bulk bench</h1>
+<p class="sub">보드에서 <code>ffs-bridge --loopback</code> 이 돌고 있어야 합니다. 이 페이지는
+USB vendor-bulk 경로만 측정합니다(네트워크·앱 프로토콜 무관).</p>
+
+<div class="row">
+  <button id="connect">장치 연결 (1209:d001)</button>
+  <select id="mode">
+    <option value="4096:1">4 KB × 1  (기존 앱 설정)</option>
+    <option value="16384:4" selected>16 KB × 4</option>
+    <option value="65536:6">64 KB × 6  (권장)</option>
+    <option value="65536:8">64 KB × 8</option>
+  </select>
+  <button id="run" disabled>3초 측정</button>
+  <button id="rtt" disabled>왕복 지연 측정</button>
+</div>
+
+<table>
+  <tr><th>항목</th><th>값</th><th>의미</th></tr>
+  <tr><td>USB 속도</td><td id="speed" class="n">—</td><td>480 Mb/s(HS)면 정상</td></tr>
+  <tr><td>OUT (PC→보드)</td><td id="out" class="n">—</td><td>행</td></tr>
+  <tr><td>IN (보드→PC)</td><td id="in" class="n">—</td><td>행</td></tr>
+  <tr><td>왕복 지연</td><td id="rttv" class="n">—</td><td>4 KB 순차의 상한을 결정</td></tr>
+  <tr><td>무결성</td><td id="integrity" class="n">—</td><td>패턴 왕복 비교</td></tr>
+</table>
+
+<div id="log"></div>
+
+<script>
+const VID = 0x1209, PID = 0xd001, IFACE = 0, EP_OUT = 1, EP_IN = 1;
+const MB = 1048576;
+let dev = null;
+
+const $ = id => document.getElementById(id);
+const log = (s, cls = '') => {
+  const d = document.createElement('div');
+  d.className = cls; d.textContent = s; $('log').appendChild(d);
+  $('log').scrollTop = 1e9;
+};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fmt = b => (b / MB).toFixed(2);
+
+$('connect').onclick = async () => {
+  try {
+    dev = await navigator.usb.requestDevice({ filters: [{ vendorId: VID, productId: PID }] });
+    await dev.open();
+    if (dev.configuration === null) await dev.selectConfiguration(1);
+    await dev.claimInterface(IFACE);
+    await dev.selectAlternateInterface(IFACE, 0);
+    $('speed').textContent = (dev.speed || '?') + ' Mb/s';
+    ['run', 'rtt'].forEach(i => $(i).disabled = false);
+    $('connect').disabled = true;
+    log(`연결됨: ${dev.manufacturerName || ''} ${dev.productName || ''} (${dev.speed})`);
+    if (dev.speed !== 'high' && dev.speed !== 'super')
+      log('경고: HS(480)로 열거되지 않았습니다. USB-A→C 케이블/포트를 확인하세요.', 'warn');
+  } catch (e) { log('연결 실패: ' + e.message, 'bad'); }
+};
+
+$('rtt').onclick = async () => {
+  const N = 100, one = new Uint8Array(512);
+  try {
+    await dev.transferOut(EP_OUT, one);            // 예열
+    const t0 = performance.now();
+    for (let i = 0; i < N; i++) {
+      await dev.transferOut(EP_OUT, one);
+      const r = await dev.transferIn(EP_IN, 512);
+      if (r.status !== 'ok') throw new Error('transferIn status=' + r.status);
+    }
+    const us = (performance.now() - t0) / N * 1000;
+    $('rttv').textContent = us.toFixed(0) + ' µs';
+    log(`왕복 ${us.toFixed(0)} µs → 4 KB 순차 상한 ≈ ${(4096 / us).toFixed(1)} MB/s`);
+  } catch (e) { log('지연 측정 실패: ' + e.message, 'bad'); }
+};
+
+// 64 KB 를 보내고 그대로 되돌아오는지 비교한다(루프백 모드 전용).
+// 상대 보드가 붙은 구성에서는 에코가 없으므로 '해당 없음' 이 된다.
+async function echoTest() {
+  const N = 65536, blk = 16384;
+  const pat = new Uint8Array(N);
+  for (let i = 0; i < N; i++) pat[i] = (i * 37 + 11) & 0xff;
+  const got = new Uint8Array(N);
+  try {
+    for (let off = 0; off < N; off += blk)
+      await dev.transferOut(EP_OUT, pat.subarray(off, off + blk));
+    let have = 0;
+    const t0 = performance.now();
+    while (have < N) {
+      if (performance.now() - t0 > 1500) throw new Error('timeout');
+      const r = await Promise.race([
+        dev.transferIn(EP_IN, N - have),
+        sleep(1500).then(() => null),
+      ]);
+      if (!r) throw new Error('timeout');
+      if (r.status === 'stall') { try { await dev.clearHalt('in', EP_IN); } catch {} continue; }
+      const v = new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength);
+      got.set(v, have); have += v.length;
+    }
+    let bad = -1;
+    for (let i = 0; i < N; i++) if (got[i] !== pat[i]) { bad = i; break; }
+    if (bad < 0) { $('integrity').textContent = 'OK (64 KB)'; return 'OK — 64 KB 왕복 일치'; }
+    $('integrity').textContent = 'MISMATCH';
+    return `MISMATCH @${bad} (기대 ${pat[bad]}, 실제 ${got[bad]})`;
+  } catch (e) {
+    $('integrity').textContent = '해당 없음';
+    return '해당 없음 (' + e.message + ') — 루프백 모드가 아니면 보내는 것이 정상';
+  }
+}
+
+$('run').onclick = async () => {
+  const [chunkS, concS] = $('mode').value.split(':');
+  const chunk = +chunkS, conc = +concS;
+  const SECS = 3;
+  let inB = 0, outB = 0, stop = false, err = null;
+
+  $('run').disabled = true;
+  log(`측정: OUT ${conc}×${chunk} B, IN ${conc}×${chunk} B, ${SECS}초`);
+
+  $('integrity').textContent = '검사 중…';
+  log('무결성: ' + await echoTest());
+
+  const pattern = new Uint8Array(chunk);
+  for (let i = 0; i < chunk; i++) pattern[i] = (i * 31 + 7) & 0xff;
+
+  const inWorker = async () => {
+    while (!stop) {
+      let r;
+      try { r = await dev.transferIn(EP_IN, chunk); }
+      catch (e) { if (!stop) err = err || e; return; }
+      if (r.status === 'stall') { try { await dev.clearHalt('in', EP_IN); } catch {} continue; }
+      if (r.data) inB += r.data.byteLength;
+    }
+  };
+  const outWorker = async () => {
+    while (!stop) {
+      try { await dev.transferOut(EP_OUT, pattern); }
+      catch (e) { if (!stop) err = err || e; return; }
+      outB += chunk;
+    }
+  };
+
+  const tasks = [];
+  for (let i = 0; i < conc; i++) { tasks.push(inWorker()); tasks.push(outWorker()); }
+
+  await sleep(SECS * 1000);
+  stop = true;
+  await Promise.allSettled(tasks);
+
+  const rIn = inB / MB / SECS, rOut = outB / MB / SECS;
+  $('out').textContent = rOut.toFixed(2) + ' MB/s';
+  $('in').textContent = rIn.toFixed(2) + ' MB/s';
+  $('integrity').textContent = '미검사';
+
+  const floor = Math.min(rIn, rOut);
+  let verdict = `판정: ${floor.toFixed(1)} MB/s — `;
+  if (floor >= 28) verdict += '성공. 이 구성으로 진행할 가치가 있습니다.';
+  else if (floor >= 15) verdict += '경계. 워커 수(chunk/conc)를 키워 재측정하세요.';
+  else verdict += '실패/한계. 두 번째 보드를 사기 전에 원인을 먼저 찾으세요.';
+  log(verdict, floor >= 28 ? 'ok' : floor >= 15 ? 'warn' : 'bad');
+  if (err) log('오류: ' + err.message, 'bad');
+
+  $('run').disabled = false;
+};
+</script>
+</html>

@@ -102,27 +102,23 @@ ip addr add 192.168.78.1/24 dev end0     # 보드마다 이름 다름(eth0/enP..
 `usbser.sys`는 4 KB 단위 WDM 드라이버라 HS 링크를 1/10도 못 씁니다. 같은 "NIC 없음"을 만족하면서
 **vendor bulk(WebUSB)** 를 쓰면 HS의 60~70%가 나옵니다.
 
-### SBC 쪽 구현 — FunctionFS (커널 패치 불필요)
+### SBC 쪽 구현 — **구현 완료**
 
-```bash
-# 각 SBC, root
-modprobe libcomposite
-mkdir -p /dev/ffs-dh && mount -t functionfs dh /dev/ffs-dh
-cd /sys/kernel/config/usb_gadget && mkdir -p g1 && cd g1
-echo 0x1209 > idVendor; echo 0xd001 > idProduct      # transfer.html UsbTransport 의 임시 VID/PID
-mkdir -p strings/0x409 configs/c.1/strings/0x409
-mkdir -p configs/c.1 && mkdir -p functions/ffs.dh
-ln -s functions/ffs.dh configs/c.1/
-# userspace 데몬: ep0에 descriptor 기록(bInterfaceClass=0xFF, bulk IN/OUT 2개) 후 epoll 루프
-ls /sys/class/udc > UDC
-```
+| | |
+|---|---|
+| 준비물(BOM)·배선·수용 테스트 | [`nicless/README.md`](nicless/README.md) |
+| 보드 데몬 | [`nicless/ffs-bridge.c`](nicless/ffs-bridge.c) (714줄, libc+pthread만) |
+| gadget/IP 셋업 | [`nicless/dh-setup.sh`](nicless/dh-setup.sh) |
+| T1 측정기(앱 불필요) | [`nicless/bulkbench.html`](nicless/bulkbench.html) |
 
-- 펌웨어는 **C 200줄 내외**(ep0 descriptor + bulk 2개 epoll + 상대 보드와 TCP 중계). RTOS·MCU 불필요.
-- **속도를 결정하는 유일한 손잡이는 URB 큐 깊이**입니다. URB 1개 = 8 MB/s, **4~8개 큐잉 = 25~35 MB/s**.
-  (Zero-copy나 커널 튜닝보다 이게 먼저입니다.)
-- PC 쪽은 `transfer.html` 의 **`UsbTransport`(WebUSB vendor bulk)를 그대로** 씁니다. 앱 수정 거의 없음.
-- Windows: vendor 인터페이스에 드라이버가 안 잡혀 있으면 WinUSB가 자동 바인딩 → **Zadig/관리자 권한 불필요**
-  (인터페이스를 composite의 미청구 상태로 두는 것이 조건).
+- FunctionFS 기반, **커널 패치 불필요**. descriptor(FS+HS+MS OS) · ep0 이벤트 · URB 큐 · TCP relay.
+- **속도를 결정하는 유일한 손잡이는 URB 큐 깊이**입니다. 1개 = 8 MB/s, **4~8개 큐잉 = 25~35 MB/s**.
+  `--in-workers/--out-workers` 가 그 값이고, 엔드포인트는 이름이 아니라 ioctl로 방향을 확인해 잡습니다.
+- **루프백 모드(`--loopback`)로 보드 1대에서 30 MB/s 를 먼저 검증**한 뒤 두 번째 보드를 사십시오.
+- PC 쪽은 `transfer.html` 의 `UsbTransport`(WebUSB vendor bulk) 재사용 — 단
+  `WEBUSB_RX_SIZE` 를 4096 → **65536** 으로 올려야 합니다(4KB 순차는 왕복 지연에 묶여 13 MB/s 상한).
+- Windows: MS OS descriptor("WINUSB")로 자동 바인딩. 커널이 이를 거부하면 데몬이 자동으로 빼고 재시도하며,
+  그 경우에만 **Zadig 1회** 필요(관리자).
 
 ### 대가
 

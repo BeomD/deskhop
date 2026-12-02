@@ -1,0 +1,10 @@
+# DeskHop bulk bridge (0x1209:0xd001) — Linux PC 에서 Chrome WebUSB 가 장치를 열 수 있게 한다.
+#   설치: sudo cp 99-deskhop-webusb.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+#   확인:  ls -l /dev/bus/usb/*/  (해당 장치 노드의 그룹/권한)
+#
+# Windows 는 이 파일이 필요 없다(장치가 MS OS descriptor 로 WINUSB 를 알리면 자동 바인딩).
+# 넣지 않으면 requestDevice 는 보이지만 open()/claimInterface() 에서 "Access denied" 가 난다.
+
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="d001", MODE="0664", GROUP="plugdev"
+# logind 가 활성 세션 사용자에게 ACL 을 주는 방식 (plugdev 그룹보다 이쪽이 낫다)
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="d001", TAG+="uaccess"

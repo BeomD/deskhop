@@ -1,0 +1,25 @@
+[Unit]
+Description=DeskHop USB vendor-bulk bridge (FunctionFS, no NIC on the PCs)
+Documentation=file:/usr/local/share/doc/nicless/README.md
+After=systemd-modules-load.service
+# configfs 가 없으면 아무 의미가 없다
+ConditionPathExists=/sys/kernel/config
+# 데몬 재시작 = USB 재열거 = 앱 재연결. 무한 재시도를 막지 않는다
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# 배포본 기본값 → /etc/default/ffs-bridge 로 덮어쓴다
+Environment=ROLE=a IFACE=end0 LOCAL=10.77.0.1/30 PEER=10.77.0.2
+EnvironmentFile=-/etc/default/ffs-bridge
+ExecStartPre=/usr/local/bin/dh-setup.sh --role ${ROLE} --iface ${IFACE} --local ${LOCAL} --net
+ExecStart=/usr/local/bin/ffs-bridge \
+    --role ${ROLE} --peer ${PEER}:5555 \
+    --gadget /sys/kernel/config/usb_gadget/dhbridge
+Restart=on-failure
+RestartSec=2
+# USB 스레드는 지연에 민감하다
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

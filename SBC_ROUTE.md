@@ -17,7 +17,7 @@
 | 안 | 필요한 것 | 대략 비용 | 실효 속도 | 1 GB | PC가 보는 것 | PC↔PC IP 경로 |
 |---|---|---|---:|---:|---|---|
 | **A. SBC 1대** | 1GbE + USB OTG 보드 (Orange Pi Zero 3, Radxa Zero 3W 등) | **$25~35** | **15~25 MB/s** | ~50초 | PC A: NIC(RNDIS) / PC B: NIC | 있음(USB·이더넷) |
-| **B. SBC 2대** | 위 보드 ×2 + microSD ×2 + PSU ×2 + UTP 1 | **$60~90** | **20~30 MB/s** | ~40초 | 양쪽 다 **COM 포트** | **없음**(PC는 시리얼만) |
+| **B. SBC 2대** | 위 보드 ×2 + microSD ×2 + PSU ×2 + UTP 1 | **$60~90** | **25~35 MB/s** | ~35초 | 양쪽 다 **vendor bulk 장치**(NIC·COM·드라이브 없음) | **없음** (§2-B) |
 | **C. SBC 0대** | USB-2.5GbE 동글 ×2 + 직결 케이블 | **$40~60** | **200~280 MB/s** | **~4초** | 양쪽 다 NIC | 있음 |
 | (현재) | DeskHop 보드 2대 + UART | — | 0.67 MB/s | 25분 | COM 포트 | 없음 |
 
@@ -71,11 +71,79 @@ ip addr add 192.168.78.1/24 dev end0     # 보드마다 이름 다름(eth0/enP..
 > Windows PC A는 RNDIS를 기본 드라이버로 잡습니다(드라이버 설치 불필요, 보통 관리자 권한 불필요).
 > ECM/NCM을 쓰려면 Windows 10 1903+ 필요 — 확실한 건 **RNDIS**.
 
+## 2-B. "NIC 없이" — 먼저 두 가지 해석을 갈라야 합니다
+
+| 해석 | 가능? | 결론 |
+|---|---|---|
+| (a) **PC에 NIC가 안 생기게** (장치관리자에 네트워크 어댑터 추가 없음) | **가능** | 보드 2대 + **vendor bulk(WebUSB)** → **25~35 MB/s** |
+| (b) **이더넷을 아예 안 쓰고** (케이블·PHY·IP 전부 배제) | **사실상 불가** | 보드 사이 링크가 사라짐 → UART/SPI로 회귀 = 0.67~10 MB/s |
+
+> (b)가 막히는 이유: 보드 A가 host, 보드 B가 device면 되지만 **보드 B의 gadget 포트는 이미 PC B가 점유**합니다.
+> 즉 보드 사이에 USB를 놓으려면 **각 보드에 gadget 포트가 2개** 필요 → §3.4에서 본 대로 기성품이 없습니다.
+> 반면 **1GbE 직결은 PC에 NIC를 만들지 않습니다**(스위치도 DHCP도 필요 없음). 이 구분이 핵심입니다.
+
+### (a) PC에 NIC 없이 = 보드 2대 + **vendor bulk**
+
+```text
+ PC A ──USB(HS, vendor bulk / WebUSB)── [SBC A] ──1GbE 직결(보드끼리만 IP)── [SBC B] ──USB(HS, vendor bulk)── PC B
+                                          PC 입장에서는 "정체불명 USB 장치" 하나. NIC도 COM도 드라이브도 없음
+```
+
+노출 클래스를 바꾸는 것만으로 속도가 갈립니다. **같은 480 Mbps인데 10배 차이**가 납니다.
+
+| 노출 클래스 | NIC | 드라이버 | 실효(HS) | 1 GB | 병목 원인 |
+|---|---|---|---:|---:|---|
+| `mass_storage` | 없음 | 기본 | — | — | (요청과 다름) |
+| `acm` (CDC ACM) | 없음 | 기본(`usbser.sys`) | **1~3 MB/s (Win)** · 8~15 (Linux) | 6~17분 | **시리얼 드라이버** (4 KB 버퍼 + latency 타이머). USB는 놀고 있음 |
+| **vendor bulk + WebUSB** | **없음** | 없음(Win10 1803+ WinUSB 자동) | **25~35 MB/s** | **30~40초** | 없음(URB 큐 깊이만) |
+| RNDIS/ECM | **있음** | 기본 | 15~25 MB/s | 50초 | TCP 스택 |
+
+**요점:** NIC를 빼는 것 자체는 손해가 아닙니다. **CDC ACM을 고르는 것이 손해**입니다.
+`usbser.sys`는 4 KB 단위 WDM 드라이버라 HS 링크를 1/10도 못 씁니다. 같은 "NIC 없음"을 만족하면서
+**vendor bulk(WebUSB)** 를 쓰면 HS의 60~70%가 나옵니다.
+
+### SBC 쪽 구현 — FunctionFS (커널 패치 불필요)
+
+```bash
+# 각 SBC, root
+modprobe libcomposite
+mkdir -p /dev/ffs-dh && mount -t functionfs dh /dev/ffs-dh
+cd /sys/kernel/config/usb_gadget && mkdir -p g1 && cd g1
+echo 0x1209 > idVendor; echo 0xd001 > idProduct      # transfer.html UsbTransport 의 임시 VID/PID
+mkdir -p strings/0x409 configs/c.1/strings/0x409
+mkdir -p configs/c.1 && mkdir -p functions/ffs.dh
+ln -s functions/ffs.dh configs/c.1/
+# userspace 데몬: ep0에 descriptor 기록(bInterfaceClass=0xFF, bulk IN/OUT 2개) 후 epoll 루프
+ls /sys/class/udc > UDC
+```
+
+- 펌웨어는 **C 200줄 내외**(ep0 descriptor + bulk 2개 epoll + 상대 보드와 TCP 중계). RTOS·MCU 불필요.
+- **속도를 결정하는 유일한 손잡이는 URB 큐 깊이**입니다. URB 1개 = 8 MB/s, **4~8개 큐잉 = 25~35 MB/s**.
+  (Zero-copy나 커널 튜닝보다 이게 먼저입니다.)
+- PC 쪽은 `transfer.html` 의 **`UsbTransport`(WebUSB vendor bulk)를 그대로** 씁니다. 앱 수정 거의 없음.
+- Windows: vendor 인터페이스에 드라이버가 안 잡혀 있으면 WinUSB가 자동 바인딩 → **Zadig/관리자 권한 불필요**
+  (인터페이스를 composite의 미청구 상태로 두는 것이 조건).
+
+### 대가
+
+| | NIC 허용 (C안) | **NIC 없음 (2대 + WebUSB)** |
+|---|---:|---:|
+| 부품 | 동글 2개 ($40~60) | 보드 2대 ($50~90) |
+| 작업 | **0줄** | 데몬 ~200줄 + 보드 2대 셋업 |
+| 속도 | **200~280 MB/s** | 25~35 MB/s |
+
+**NIC를 포기하는 값 = 속도의 약 1/8.** 보안/정책 때문에 NIC가 정말 안 된다면 위 구성이 최선이고,
+"장치관리자에 뭐가 뜨는 게 싫다" 정도라면 C안이 여전히 정답입니다.
+
 ## 3. B안 — SBC 2대 (IP 없이, 기존 앱 그대로)
 
 ```text
  PC A ──USB(CDC ACM: COM)── [SBC A] ──1GbE 직결── [SBC B] ──USB(CDC ACM: COM)── PC B
 ```
+
+> ⚠️ **속도가 목적이면 이 절을 쓰지 마세요.** CDC ACM은 Windows에서 `usbser.sys` 때문에
+> **1~3 MB/s로 떨어집니다**(§2-B 표). 이 절은 "데몬을 한 줄도 안 짜고 확인만 하고 싶다"는
+> 타협안입니다. 실제로 갈 때는 **§2-B의 vendor bulk**가 정답입니다.
 
 양쪽 모두 **COM 포트**로 보이므로 `transfer.html` / Go 앱이 **수정 없이** 그대로 동작합니다.
 SBC는 `DH` 프레임을 해석할 필요조차 없습니다 — **TCP가 재전송을 대신**하므로 기존 펌웨어의
@@ -117,8 +185,9 @@ socat TCP-LISTEN:5000,reuseaddr,fork /dev/ttyGS0,raw,echo=0,nonblock   # SBC B
 | gadget 클래스 | PC가 보는 것 | 드라이버 | 앱 수정 | 속도 |
 |---|---|---|---|---|
 | `mass_storage` | 드라이브 문자 | 기본 | 불필요 | (요청과 다름) |
-| **`acm` (CDC ACM)** | **COM 포트** | `usbser.sys` 기본 | **없음**(기존 Web Serial/Go) | 20~30 MB/s |
-| **`rndis` / `ecm`** | **NIC** | 기본 | **불필요**(rsync/scp) | 15~25 MB/s |
+| **`ffs` + vendor bulk** | **정체불명 장치** | 없음(WinUSB 자동) | **거의 없음**(`UsbTransport`) | **25~35 MB/s** ⬅ 권장 |
+| `acm` (CDC ACM) | COM 포트 | `usbser.sys` 기본 | 없음(기존 Web Serial/Go) | **1~3 MB/s** (Win 드라이버 병목) |
+| `rndis` / `ecm` | NIC | 기본 | 불필요(rsync/scp) | 15~25 MB/s |
 | `f_uvc`/`f_hid` | 카메라/HID | 기본 | 필요 | — |
 
 ## 6. 함정 체크리스트

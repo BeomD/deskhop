@@ -248,6 +248,11 @@ CPU는 PC가 하므로 RP2040 부담은 0입니다.
 - 부가 제약: Writer는 **미러 모드(키보드/마우스)와 동시 사용 불가**(CDC 포트·PIO-USB 호스트 공유),
   스틱 VBUS 5V 1.5 A 필요.
 
+> **기성 SBC 로 당장 만들려면 → [`SBC_ROUTE.md`](SBC_ROUTE.md)**
+> 요약: SBC **1대**로는 양쪽 USB를 동시에 못 붙입니다(PC는 host, SBC는 device 1역할).
+> 1대는 `USB-NIC + 1GbE` 혼합(~20 MB/s, rsync), IP 없이 깔끔하게는 SBC 2대 + CDC ACM(~25 MB/s),
+> 속도만 원하면 SBC 0대 + 2.5GbE 동글 2개(**200~280 MB/s**).
+
 ## 5. 대안 D — 전용 HS 브리지 (10~40 MB/s)
 
 [`3rd/Web/HS_BRIDGE.md`](3rd/Web/HS_BRIDGE.md) 의 설계. KVM 보드는 그대로 두고

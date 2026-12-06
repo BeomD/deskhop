@@ -105,7 +105,10 @@ powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "<경로
 
 ```bash
 node 3rd/Web/test/uismoke.mjs        # DOM 스모크 (init() 까지 완주 — 미정의 id/함수 검출)
-node 3rd/Web/test/loopback.mjs       # 상대 PC(DH) 프로토콜 루프백
+node 3rd/Web/test/loopback.mjs       # 상대 PC(DH) 루프백 + 수신 이어받기
+#   이어받기 관련: testHttpResume / testHttpResumeMismatchRestarts / testResume /
+#   testHttpResumeViaCheckpoint(재개 시 다시 읽은 바이트 수로 상수 시간 검증) /
+#   testHttpResumeCheckpointStaleFallsBack(손상된 prefix → 정밀 검사 폴백)
 node 3rd/Web/test/dw_loopback.mjs    # 보드 USB(DW) 프로토콜 루프백 — 목적지 'Writer'
 node 3rd/Web/build-combined.mjs --check   # combine.ps1 이 최신인지
 ```
@@ -219,6 +222,13 @@ GitHub Pages 등 HTTPS 로 올리면 로컬 서버 없이도 됩니다. (보드�
 - **대기열**(여러 파일·폴더 순차), **전송 취소**
 - **이어받기(resume)**: 수신측 `.part` 의 정렬된 prefix CRC 를 `META_ACK` 로 제안 → 송신측이
   자기 파일의 같은 구간 CRC 와 일치할 때만 그 지점부터 재개
+  - 재개 비용은 **상수 시간**입니다: 수신 중 4 MB 마다 `{여기까지 CRC, 마지막 4 KB CRC}` 를
+    체크포인트(IndexedDB)로 남기고, 재개 시에는 **꼬리 4 KB(+체크포인트 이후 최대 32 KB)** 만
+    대조합니다. 예전에는 매번 `.part` 앞부분 전체를 다시 읽어서, 2 GB 지점에서 재개하면
+    `serve.ps1` 에서 2 GB 를 다시 내려받고 그 메모리까지 썼습니다.
+  - 64 MB 미만은 다시 읽어도 부담이 없으므로 항상 **정밀 검사**(전체 prefix CRC)를 합니다.
+  - 체크포인트가 실제 파일과 어긋나면(꼬리 CRC 불일치) 자동으로 정밀 검사로 폴백하고,
+    그래도 안 맞으면 처음부터 받습니다. 검사가 실패한 파일이 저장되는 일은 없습니다.
 - **전이중**(송신/수신 독립), 진행률(전송/수신 별도)
 - 역할(A/B) 배너 표시
 
@@ -232,6 +242,9 @@ GitHub Pages 등 HTTPS 로 올리면 로컬 서버 없이도 됩니다. (보드�
 | **FsSink**(보조) | **[다른 곳에 저장…]** 으로 폴더를 고른 경우 | 사용자가 고른 폴더(File System Access) | Chromium 계열(Chrome/Edge/Opera) |
 
 - 두 sink 모두 **폴더 구조 재생성 · 이어받기(`.part`) · 중복 이름 회피(`name-1.ext`)** 를 지원합니다.
+- HttpSink 의 재개는 `GET /upload/status`(크기) + `GET /upload/part[&from=&max=]`(구간 읽기)를 씁니다.
+  `from` 은 나중에 추가된 파라미터이므로, **예전 `serve.ps1` 을 띄워 둔 채라면** 꼬리 대조가 404 로
+  실패해 정밀 검사로 폴백합니다(동작은 하지만 느림). 페이지를 새로고침한 뒤 서버도 재시작하세요.
 - 저장은 **ACK 를 보내기 전에** 실제로 끝냅니다(FsSink 는 즉시, HttpSink 는 받은 조각을 모아 POST).
   그래서 "송신측이 확인받은 바이트는 항상 저장돼 있다"가 성립하고, 끊겨도 이어받기가 안전합니다.
 - 브라우저 다운로드 목록에는 남지 않습니다(둘 다 페이지가 직접 씀).

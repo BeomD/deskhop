@@ -21,7 +21,8 @@
 #
 #     GET  /upload/config                              저장 위치와 사용 가능 여부
 #     GET  /upload/status?path=<rel>                    이어받기용 .part 크기
-#     GET  /upload/part?path=<rel>&max=<n>             .part 앞부분(<n> 바이트) 원본 전송(CRC 검증용)
+#     GET  /upload/part?path=<rel>[&from=<n>][&max=<n>] .part 의 [from, from+max) 원본 전송
+#                                                      (from 생략 = 0. 이어받기 꼬리 검증용)
 #     POST /upload?path=<rel>&offset=<n>[&truncate=1]   본문 바이트를 <offset> 위치에 기록
 #     POST /upload/finalize?path=<rel>                 <rel>.part → <rel>(중복 시 이름-1.ext)
 #     POST /upload/abort?path=<rel>                    <rel>.part 삭제
@@ -187,15 +188,24 @@ function Handle-UploadPart($stream, $query) {
   if (-not $full) { return (Send-Err $stream '400 Bad Request' 'bad path') }
   $max = [long]0
   if ($query.ContainsKey('max')) { [void][long]::TryParse($query['max'], [ref]$max) }
+  # from: 건너뛸 앞부분. 이어받기 체크포인트가 있으면 마지막 4KB 꼬리만 받아
+  # 대조하므로, 앞부분 수 GB 를 매번 다시 내려보내지 않는다.
+  $from = [long]0
+  if ($query.ContainsKey('from')) { [void][long]::TryParse($query['from'], [ref]$from) }
   $p = $full + '.part'
   if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return (Send-Err $stream '404 Not Found' 'no part') }
-  $len = [long](Get-Item -LiteralPath $p).Length
-  if ($max -gt 0 -and $max -lt $len) { $len = $max }
+  $total = [long](Get-Item -LiteralPath $p).Length
+  if ($from -lt 0) { $from = 0 }
+  if ($from -gt $total) { $from = $total }
+  $end = $total
+  if ($max -gt 0 -and ($from + $max) -lt $end) { $end = $from + $max }
+  $len = $end - $from
   $fs = New-Object System.IO.FileStream($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
   try {
     $header = "HTTP/1.1 200 OK`r`nContent-Type: application/octet-stream`r`nContent-Length: $len`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
     $hb = [System.Text.Encoding]::ASCII.GetBytes($header)
     $stream.Write($hb, 0, $hb.Length)
+    if ($from -gt 0) { [void]$fs.Seek($from, [System.IO.SeekOrigin]::Begin) }
     $buf = New-Object byte[] 65536
     $left = $len
     while ($left -gt 0) {

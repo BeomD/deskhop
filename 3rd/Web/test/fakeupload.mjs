@@ -6,7 +6,7 @@
 //
 //   GET  /upload/config                       → { ok, root, port }
 //   GET  /upload/status?path=<rel>            → { ok, part:<.part 크기> }
-//   GET  /upload/part?path=<rel>&max=<n>      → .part 앞부분 원본 바이트(없으면 404)
+//   GET  /upload/part?path=<rel>[&from=<n>][&max=<n>] → .part 의 [from, from+max) 바이트(없으면 404)
 //   POST /upload?path=<rel>&offset=<n>        → offset 기록. offset>cur 면 409
 //   POST /upload/finalize?path=<rel>          → .part → 최종 이름(중복 시 -1)
 //   POST /upload/abort?path=<rel>             → .part 삭제
@@ -36,6 +36,9 @@ export class FakeUpload {
     this.requests = [];       // 'POST /upload?…' 감사 로그
     this.failNext = 0;        // 다음 N 개의 /upload POST 를 네트워크 오류로 실패시킨다
     this.seq = 0;             // 요청 번호(로그용)
+    // 이어받기 비용 측정: /upload/part 가 실제로 내려보낸 바이트 수.
+    // 체크포인트가 있으면 꼬리 4KB 뿐이어야 한다(= 전체 prefix 재전송 방지 증명).
+    this.partBytesServed = 0;
   }
 
   // ---- 조회 헬퍼 -------------------------------------------------------
@@ -112,9 +115,14 @@ export class FakeUpload {
     if (method === 'GET' && path === '/upload/part') {
       const part = this.parts.get(rel);
       if (!part) return this._err(404, 'no part');
+      // from: 이어받기 체크포인트 검증이 꼬리만 받아 갈 수 있게 한다(serve.ps1 과 동일).
+      let from = Number(q.get('from') || 0);
+      if (!Number.isFinite(from) || from < 0) from = 0;
+      if (from > part.length) from = part.length;
       let max = Number(q.get('max') || 0);
-      if (!Number.isFinite(max) || max <= 0 || max > part.length) max = part.length;
-      return this._res(200, part.subarray(0, max));
+      if (!Number.isFinite(max) || max <= 0 || from + max > part.length) max = part.length - from;
+      this.partBytesServed += max;
+      return this._res(200, part.subarray(from, from + max));
     }
 
     // 여기부터는 POST 만

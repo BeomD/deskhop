@@ -108,6 +108,18 @@ async function checkContract(url, saveDir, label) {
   const partRes = await req(url, '/upload/part?path=sub/dir/file.bin&max=10');
   assert.ok(Buffer.from(await partRes.arrayBuffer()).equals(bytes.subarray(0, 10)), `${label}: part`);
 
+  // from: 이어받기 체크포인트가 꼬리만 받아갈 수 있는 구간 읽기
+  const partFrom = await req(url, '/upload/part?path=sub/dir/file.bin&from=1020&max=4');
+  assert.ok(Buffer.from(await partFrom.arrayBuffer()).equals(bytes.subarray(1020, 1024)), `${label}: part from`);
+
+  // max 가 끝을 넘어가면 파일 끝까지만(from+max 클램프)
+  const partClamp = await req(url, '/upload/part?path=sub/dir/file.bin&from=1000&max=100');
+  assert.ok(Buffer.from(await partClamp.arrayBuffer()).equals(bytes.subarray(1000, 1024)), `${label}: part from+max clamp`);
+
+  // from 이 파일 길이를 넘어도 안전하게 빈 응답
+  const partPast = await req(url, '/upload/part?path=sub/dir/file.bin&from=4096&max=100');
+  assert.equal(Buffer.from(await partPast.arrayBuffer()).length, 0, `${label}: part from past end`);
+
   // offset 구멍은 409
   assert.equal((await post(url, '/upload?path=gap.bin&offset=5', 'x')).status, 409, `${label}: gap 409`);
 

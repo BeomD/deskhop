@@ -14,9 +14,13 @@ import { FakeUpload } from './fakeupload.mjs';
 import { APP } from './load-source.mjs';
 
 // ---- ① 프로토콜 블록 실행 + 심볼 내보내기 ----
-const src = APP + '\n;globalThis.__DH = { Tunnel, encodeFrame, crc32Of, HttpSink };';
+const src = APP + '\n;globalThis.__DH = { Tunnel, encodeFrame, crc32Of, HttpSink, RESUME };';
 vm.runInThisContext(src, { filename: 'transfer.html#core' });
-const { Tunnel, encodeFrame, crc32Of, HttpSink } = globalThis.__DH;
+const { Tunnel, encodeFrame, crc32Of, HttpSink, RESUME } = globalThis.__DH;
+
+// 체크포인트(꼬리 검증) 경로는 prefix 가 64 MB 이상일 때만 쓴다. 테스트 파일은
+// 그보다 작으므로 경계를 낮춰 강제로 그 경로를 타게 한다.
+RESUME.FAST_MIN = 0;
 
 const V = process.env.VERBOSE === '1';
 const log = (who, m) => { if (V) console.log(`[${who}] ${m}`); };
@@ -287,11 +291,110 @@ async function testHttpUploadFailureRetries() {
   log('main', 'http upload failure → retry OK');
 }
 
+// ------------------------------------------------------------------
+// 이어받기 체크포인트
+//
+// 예전에는 재개할 때마다 .part 앞부분 **전체**를 다시 읽어 CRC 를 구했다. 2 GB
+// 지점에서 재개하면 2 GB 를 또 내려받는 셈이라, 수신 중 4 MB 마다
+// {여기까지 CRC, 마지막 4 KB CRC} 를 남기고 재개 시엔 꼬리만 대조하도록 바꿨다.
+// 아래 테스트는 "실제로 다시 읽은 바이트 수"로 그 성질을 검증한다.
+// ------------------------------------------------------------------
+// 중간에 끊긴 전송을 만든다(수신측이 .part 를 보존하고 체크포인트를 남기게).
+async function interruptSend(A, rel, data, cutAt) {
+  const ac = new AbortController();
+  try {
+    await A.sendPath({ kind: 'file', file: new FakeFile(rel, data), label: rel }, ac.signal, 0, 0,
+      (p) => { if (p.overallDone >= cutAt) ac.abort(); });
+  } catch (e) {
+    if (e.kind !== 'cancelled') throw e;
+  }
+  await sleep(250);   // 수신측이 flush/체크포인트를 마칠 시간
+}
+
+async function testHttpResumeViaCheckpoint() {
+  const { srv, A, B, uninstall } = await connectHttp();
+  const data = mkBytes(12 << 20, 29);          // 12 MB
+  const cutAt = 9 << 20;
+
+  await interruptSend(A, 'ck.bin', data, cutAt);
+  const partBefore = (srv.partBytes('ck.bin') || []).length;
+  assert.ok(partBefore > 4 << 20, '.part 가 충분히 쌓여야 체크포인트가 생긴다: ' + partBefore);
+
+  srv.partBytesServed = 0;                     // 이제부터 재개 비용을 측정
+  let resumed = false;
+  await A.sendPath({ kind: 'file', file: new FakeFile('ck.bin', data), label: 'ck.bin' }, null, 0, 0,
+    (p) => { if (p.resumed) resumed = true; });
+  await sleep(200);
+
+  assert.ok(resumed, '이어받기 사용됨');
+  assert.ok(eqBytes(srv.readBytes('ck.bin'), data), '이어붙인 내용 일치');
+  // 핵심: prefix(≈9MB)를 다시 읽지 않았다. 체크포인트 이후 구간(≤4MB)만 읽으면 된다.
+  assert.ok(srv.partBytesServed < partBefore / 2,
+    `재개 시 다시 읽은 바이트가 너무 많다: served=${srv.partBytesServed}, part=${partBefore}`);
+  await A.close(); await B.close(); uninstall();
+  log('main', `http resume via checkpoint OK (served ${srv.partBytesServed} / part ${partBefore})`);
+}
+
+async function testHttpResumeCheckpointStaleFallsBack() {
+  const { srv, A, B, uninstall } = await connectHttp();
+  const data = mkBytes(12 << 20, 31);
+  await interruptSend(A, 'st.bin', data, 9 << 20);
+
+  // 체크포인트가 실제로 검증하는 구간(마지막 4 KB 창)을 손상시킨다.
+  // 체크포인트는 4 MB 마다 남으므로, 8 MB 경계 바로 앞 바이트가 그 창에 들어간다.
+  const part = srv.parts.get('st.bin');
+  assert.ok(part && part.length > (8 << 20), '.part 가 8MB 이상이어야 함: ' + (part ? part.length : 'none'));
+  part[(8 << 20) - 1] ^= 0xFF;
+
+  let resumed = false;
+  await A.sendPath({ kind: 'file', file: new FakeFile('st.bin', data), label: 'st.bin' }, null, 0, 0,
+    (p) => { if (p.resumed) resumed = true; });
+  await sleep(250);
+
+  assert.ok(!resumed, '손상된 prefix 는 재개하지 않는다(처음부터)');
+  assert.ok(eqBytes(srv.readBytes('st.bin'), data), '결과는 정확해야 함');
+  await A.close(); await B.close(); uninstall();
+  log('main', 'http resume checkpoint stale → full re-check → restart OK');
+}
+
+async function testFsResumeViaCheckpoint() {
+  const [a, b] = pair('A', 'B');
+  const fsB = new MemFS();
+  const bLogs = [];
+  const A = newTunnel(a, null, null);
+  const B = new Tunnel(b, {
+    dirHandle: fsB.dirHandle,
+    onLog: (s) => { bLogs.push(s); log('B', s); },
+    onRecvProgress: () => { },
+  });
+  B.start(); clearInterval(B.rateTimer);
+  await Promise.all([A.connect(), B.connect()]);
+
+  const data = mkBytes(12 << 20, 37);
+  await interruptSend(A, 'fx.bin', data, 9 << 20);
+  assert.ok(fsB.has('fx.bin.part'), '중단 후 .part 보존');
+  bLogs.length = 0;
+
+  let resumed = false;
+  await A.sendPath({ kind: 'file', file: new FakeFile('fx.bin', data), label: 'fx.bin' }, null, 0, 0,
+    (p) => { if (p.resumed) resumed = true; });
+  await sleep(250);
+
+  assert.ok(resumed, 'fs 이어받기 사용됨');
+  assert.ok(bLogs.some((s) => s.includes('체크포인트 검증')),
+    'fs 경로도 체크포인트로 재개해야 함:\n    ' + bLogs.join('\n    '));
+  assert.ok(!fsB.has('fx.bin.part'), '.part 제거됨');
+  assert.ok(eqBytes(fsB.readBytes('fx.bin'), data), 'fs 결과 일치');
+  await A.close(); await B.close();
+  log('main', 'fs resume via checkpoint OK');
+}
+
 const TESTS = {
   testFrameCodec, testLateJoinHandshake,
   testSingleFile, testFolder, testEmptyFile, testResume, testResumeMismatchRestarts,
   testHttpSingleFile, testHttpFolder, testHttpEmptyFile, testHttpResume,
   testHttpResumeMismatchRestarts, testHttpDuplicateName, testHttpUploadFailureRetries,
+  testHttpResumeViaCheckpoint, testHttpResumeCheckpointStaleFallsBack, testFsResumeViaCheckpoint,
 };
 
 async function main() {

@@ -1,11 +1,15 @@
 #!/usr/bin/env pwsh
 #
-# Build the stripped-down "Transfer" host tool (CDC file transfer only).
-# Uses the -tags transfer entry point (main_transfer.go) so it shares all
-# tunnel/serial code with KeyTyper without duplication.
+# Build the "Transfer" host tool (DeskHop CDC file transfer).
+#
+# This is the only host tool left: the KeyTyper GUI (key injection) and the
+# Writer tool (files onto the board's USB stick) were removed together with
+# their firmware support. The "-H=windowsgui" linker flag is still REQUIRED so
+# the GUI runs without an extra console window; when run from a terminal,
+# "Transfer.exe tunnel send|recv ..." attaches to the parent console instead.
 #
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
-go build -tags transfer -ldflags "-H=windowsgui" -o Transfer.exe .
+go build -ldflags "-H=windowsgui" -o Transfer.exe .
 Write-Host "built: $PSScriptRoot\Transfer.exe"

@@ -37,13 +37,8 @@
  *  the application is free to impose its own structure on top of the byte pipe.
  *
  *  The tunnel is enabled automatically whenever a host has the CDC port open
- *  (DTR asserted) and is not using the port for something else (virtual keyboard
- *  injection, see usb.c). No extra handshake is required.
- *
- *  The port is shared with the Writer disk protocol: bytes starting with "DW"
- *  go to diskproto.c, bytes starting with "KI" drive virtual keyboard injection,
- *  and everything else is the byte pipe described above. No mode switch, no
- *  hotkey.
+ *  (DTR asserted). No extra handshake is required, and the port has no other
+ *  purpose: no prefix, no mode switch, no hotkey.
  */
 
 #pragma once
@@ -109,16 +104,9 @@ void tunnel_task(device_t *state);
    Safe to call from the TinyUSB CDC RX callback (core 0 as well). */
 void tunnel_cdc_rx(void);
 
-/* Implemented in usb.c: true while the host is using the CDC port for virtual
-   keyboard injection ("KI" prefix) rather than as a data pipe. The tunnel has to
-   fall silent then, banner included. */
-bool cdc_inject_active(void);
-
-
-/* Feed host bytes that were already taken out of the CDC FIFO (the port
-   arbitration in usb.c has to hold the first two bytes back to tell an injection
-   stream from a tunnel stream). Same routing rules as tunnel_cdc_rx(): the disk
-   protocol gets first refusal, the rest is relayed to the peer board. */
+/* Feed the tunnel with host bytes that are already out of the CDC FIFO. Every
+   byte is relayed to the peer board; there is no disk/injection routing any
+   more. */
 void tunnel_cdc_push(const uint8_t *buf, uint32_t n);
 
 /* UART message handlers (run on core 1). */

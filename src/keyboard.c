@@ -197,19 +197,6 @@ void send_key(hid_keyboard_report_t *report, device_t *state) {
     }
 }
 
-/* Feed a keyboard report received over the CDC link (e.g. from a script such
-   as KeyTyper). Keys are sent to the opposite board, which types them as remote
-   keyboard input. */
-void inject_keyboard_report(device_t *state, uint8_t *data, int length) {
-    hid_keyboard_report_t report = {0};
-    int copy_len = (length < KBD_REPORT_LENGTH) ? length : KBD_REPORT_LENGTH;
-
-    memcpy(&report, data, copy_len);
-
-    /* Send to the opposite board, which types it as remote keyboard input. */
-    queue_packet((uint8_t *)&report, KEYBOARD_REPORT_MSG, KBD_REPORT_LENGTH);
-}
-
 /* Decide if consumer control reports go local or to the other board */
 void send_consumer_control(uint8_t *raw_report, device_t *state) {
     if (CURRENT_BOARD_IS_ACTIVE_OUTPUT) {

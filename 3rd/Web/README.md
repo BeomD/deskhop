@@ -21,27 +21,15 @@
 > 브리지를 CDC 모드로 쓰면 **기존과 같은 [포트 추가…]** 화면에 브리지 COM 포트가 같이 보입니다.
 > BOM·블록다이어그램·인터페이스 계약은 **[HS_BRIDGE.md](HS_BRIDGE.md)** 참고.
 
-## 목적지 — 상대 PC / 보드 USB 메모리
+## 목적지 — 상대 PC 하나뿐
 
-상단 **목적지** 선택으로 두 가지를 고를 수 있습니다. 두 목적지는 같은 CDC 포트를 쓰고
-포트는 배타적으로 열리므로, **연결할 때 목적지가 정해집니다**(바꾸면 해제 후 재연결).
+이 페이지가 하는 일은 **반대편 PC 로 보내기 / 받기** 한 가지입니다.
 
-| 목적지 | 프로토콜 | 하는 일 |
-|---|---|---|
-| **상대 PC (CDC 터널)** | `DH` | 반대편 PC 로 보내기 / 받기(기본, 아래 설명은 모두 이쪽) |
-| **보드 USB 메모리 (Writer)** | `DW` | 보드에 꽂힌 USB 스틱에 바로 쓰기 · 수신 없음 |
-
-- 보드는 **CDC 포트의 첫 두 바이트**로 스트림을 정합니다. `"DH"`=터널, `"DW"`=디스크 세션,
-  `"KI"`=가상 키보드 주입(KeyTyper). **미러 모드 토글은 없어졌습니다.**
-- 디스크 세션이 사는 동안 보드는 터널 바이트를 호스트로 내보내지 않으므로,
-  **한 연결에서는 한 프로토콜만** 쓰세요(한쪽을 찍어 보는 식으로 둘 다 쓰지 않기).
-- Writer 쪽 세부(이어받기·잘못된 경로·CRC 규약·속도)는 [../../WRITER.md](../../WRITER.md)
-  (= 저장소 루트 `WRITER.md`) 가 원본입니다. 웹은 그 프로토콜을 그대로 옮긴 것입니다.
-- Writer 모드에서도 **[디스크 상태] · [안전 제거(EJECT)]** 버튼과 **보드 메모리 경로** 입력창이 쓰입니다.
-
-> 같은 일을 Go 프로그램으로도 할 수 있습니다 — `Transfer.exe` 가 목적지 선택을 지원하고,
-> `Transfer.exe stick --port COM7 --dir backup <파일>` CLI 도 있습니다. 두 구현은
-> 바이트 단위로 호환되므로 서로 섞어 써도 됩니다.
+- 보드의 CDC 포트는 **순수한 바이트 파이프**입니다(`DH` 터널). 목적지 선택도, 프로토콜
+  분기도 없습니다 — 예전의 `"DW"`(보드 USB 메모리 Writer)와 `"KI"`(가상 키보드 주입
+  KeyTyper)는 **호스트 도구·펌웨어·웹 UI 에서 모두 제거**되었습니다.
+- 같은 일을 Go 프로그램으로도 할 수 있습니다 — `Transfer.exe`(GUI) 와
+  `Transfer.exe tunnel send|recv ...`(CLI). 두 구현은 바이트 단위로 호환되므로 서로 섞어 써도 됩니다.
 
 ## 요구 사항
 
@@ -51,9 +39,9 @@
 | 수신 | `serve.ps1`(`combine.ps1`) 로 열면 **폴더 선택 없이 서버 폴더에 저장**(권장) · 그 외 경로(`file://`·다른 정적 서버)는 **File System Access** 로 폴더 지정 필요 → **Chromium 계열 전용** |
 | OS | Windows 11 · macOS · Linux 데스크톱 |
 | 컨텍스트 | **보안 컨텍스트 필요** → HTTPS 또는 `http://localhost` (**`file://` 차단됨**) |
-| 펌웨어 | 기존 CDC 터널 펌웨어(수정 불필요). Writer(`DH_USB_DISK`) 기본 빌드도 OK |
+| 펌웨어 | CDC 터널 펌웨어(수정 불필요) — `DH_CDC_ENABLED` 기본 빌드 |
 | 전송 방식 | 기본 **CDC(Web Serial)** · 선택적으로 **USB HS 브리지(WebUSB vendor bulk)** — WebUSB는 HTTPS/localhost + WinUSB 바인딩 필요 |
-| 주의 | **COM 포트는 배타 점유** — `Transfer.exe`/`KeyTyper.exe`/터미널이 잡고 있으면 브라우저에서 열 수 없음 |
+| 주의 | **COM 포트는 배타 점유** — `Transfer.exe`/터미널이 잡고 있으면 브라우저에서 열 수 없음 |
 
 > Windows 11 은 Edge/Chrome 을 쓰면 됩니다. DeskHop CDC 는 usbser.sys 로 COM 포트로 잡히고
 > Web Serial 이 그 포트를 그대로 엽니다.
@@ -109,7 +97,6 @@ node 3rd/Web/test/loopback.mjs       # 상대 PC(DH) 루프백 + 수신 이어�
 #   이어받기 관련: testHttpResume / testHttpResumeMismatchRestarts / testResume /
 #   testHttpResumeViaCheckpoint(재개 시 다시 읽은 바이트 수로 상수 시간 검증) /
 #   testHttpResumeCheckpointStaleFallsBack(손상된 prefix → 정밀 검사 폴백)
-node 3rd/Web/test/dw_loopback.mjs    # 보드 USB(DW) 프로토콜 루프백 — 목적지 'Writer'
 node 3rd/Web/build-combined.mjs --check   # combine.ps1 이 최신인지
 ```
 

@@ -23,7 +23,7 @@
 | `src/tunnel.c`, `src/include/tunnel.h` | 펌웨어: CDC ↔ UART 터널 + ARQ |
 | `src/include/protocol.h` | 새 패킷 타입 `TUNNEL_DATA_MSG(26)`, `TUNNEL_CTRL_MSG(27)` |
 | `3rd/Go/tunnel.go` | Go: 시리얼 전송/수신 + 파일 프로토콜 + CLI |
-| `3rd/Go/KeyTyper.go` | Go: GUI 에 "CDC 터널" 섹션 추가 |
+| `3rd/Go/main_transfer.go`, `3rd/Go/transfer_ui.go` | Go: Transfer GUI + CLI |
 
 ## 펌웨어 빌드
 
@@ -43,7 +43,7 @@ UART 송신 큐 항목) 크기를 낮추세요. 현재 빌드는 정적 RAM 79%�
 
 ## 사용법 (GUI)
 
-1. 양쪽 PC 에서 `KeyTyper` 를 실행하고, 각 PC 의 **DeskHop CDC COM 포트**를 선택합니다.
+1. 양쪽 PC 에서 `Transfer` 를 실행하고, 각 PC 의 **DeskHop CDC COM 포트**를 선택합니다.
 2. 양쪽 모두 **"CDC 터널 연결"** 을 누릅니다. (HELLO 핸드셰이크, "연결됨" 로그 확인)
 3. **"보낼 파일 선택"** 또는 **"보낼 폴더 선택"** 으로 대상을 고른 뒤:
    - **"터널로 전송"**: 즉시 전송(1건).
@@ -82,24 +82,21 @@ UART 송신 큐 항목) 크기를 낮추세요. 현재 빌드는 정적 RAM 79%�
 직렬화하므로 **완전 전이중**으로 동작합니다. 즉 양쪽에서 동시에 **"터널로 전송"** 을 눌러도
 서로 간섭 없이 주고받습니다. 진행률 막대도 전송/수신이 따로 표시됩니다.
 
-> **CDC 포트는 첫 두 바이트로 스트림이 갈립니다.** 미러 모드(입력 미러링)는
-> 제거되었습니다. 지금은 `"DH"` = 이 터널, `"DW"` = Writer 디스크 세션,
-> `"KI"` = 가상 키보드 주입(KeyTyper)입니다. 핫키 토글이 필요 없고, 키 주입은
-> 연결 직후 `KI` 를 보낸 프로그램만 들어갑니다. 자세한 규칙은 `WRITER.md` 의
-> "CDC 포트 공유" 항목을 보세요.
-> 또한 COM 포트는 배타적으로 열리므로, CDC 키 주입(타이핑) 기능과 파일 터널을
-> 같은 포트에서 동시에 사용할 수 없습니다.
+> **CDC 포트는 평범한 바이트 파이프입니다.** 예전에 있던 미러 모드와 스트림 분기 매직
+> (`DW`/`KI`)은 모두 제거되었습니다. 펌웨어는 CDC 로 들어온 바이트를 그대로 터널에
+> 넣고, 터널 프레임은 `"DH"` 로 시작합니다. COM 포트는 배타적으로 열리므로 같은
+> 포트를 두 프로세스가 동시에 쓸 수는 없습니다.
 
 ## 사용법 (CLI)
 
 ```bash
 # 수신 측
-KeyTyper tunnel recv COM7 C:\받는폴더
+Transfer tunnel recv COM7 C:\받는폴더
 
 # 송신 측 (파일/폴더, 여러 개 = 대기열 순차 전송)
-KeyTyper tunnel send COM7 C:\보낼파일.zip
-KeyTyper tunnel send COM7 C:\보낼폴더
-KeyTyper tunnel send COM7 C:\a.zip C:\b폴더 C:\c.iso
+Transfer tunnel send COM7 C:\보낼파일.zip
+Transfer tunnel send COM7 C:\보낼폴더
+Transfer tunnel send COM7 C:\a.zip C:\b폴더 C:\c.iso
 ```
 
 ## 프로토콜 요약

@@ -33,7 +33,7 @@ Transfer 앱을 **트레이에 상주**시키고, 두 PC 사이에 **클립보�
 
 ### 제약 1 — COM 포트는 **배타 점유**입니다. 프로세스는 하나만.
 
-`KeyTyper.go:401` `openCDC`:
+`3rd/Go/cdc.go` `openCDC`:
 
 ```go
 h, _, callErr := procCreateFileW.Call(uintptr(unsafe.Pointer(p)),
@@ -45,7 +45,7 @@ h, _, callErr := procCreateFileW.Call(uintptr(unsafe.Pointer(p)),
 
 - ❌ "트레이 데몬"과 "Transfer GUI"를 **따로 띄우는 구조는 불가능**합니다.
 - ✅ **한 프로세스가 포트를 소유**하고, 창은 그 프로세스의 뷰여야 합니다.
-- ⚠️ 트레이에 상주 중이면 KeyTyper GUI나 두 번째 Transfer 인스턴스는 포트를 못 엽니다.
+- ⚠️ 트레이에 상주 중이면 Transfer GUI(두 번째 인스턴스)는 포트를 못 엽니다.
   → **단일 인스턴스 가드**가 선택이 아니라 필수입니다.
 
 ### 제약 2 — 터널은 **KVM 입력과 UART 대역을 공유**합니다.
@@ -181,7 +181,7 @@ payload 구조 (v1):
 그게 불가능하므로 자동화가 필요합니다.
 
 - `listComPorts()`는 `HARDWARE\DEVICEMAP\SERIALCOMM`만 읽어 **VID/PID를 모릅니다**
-  (`KeyTyper.go:292`). 따라서 **포트를 열어 배너를 읽어 판별**해야 합니다.
+  (3rd/Go/cdc.go `listComPorts`). 따라서 **포트를 열어 배너를 읽어 판별**해야 합니다.
   펌웨어가 부팅 시 배너를 출력하고(`extractRoleBanner`, `tunnel.go:584`), 그 배너에는
   `"DH"` 매직이 없어 프레임과 충돌하지 않습니다. → 이 배너로 후보를 식별.
 - 판별된 포트로 **`ConnectWait()`**(연결 대기 모드)를 걸어 두고, 상대가 나타나면 자동 연결.
@@ -225,7 +225,7 @@ payload 구조 (v1):
 |---|---|---|
 | 에코 루프 (양쪽이 서로 되쏨) | 클립보드가 무한 왕복 | originID + seq + 해시 비교. 3번 단계에서 집중 검증 |
 | 대용량 자동 동기화 | **마우스/키보드 끊김** | 4 KB 상한, 초과분은 파일 경로로. 이미지 v1 제외 |
-| 트레이 상주 중 다른 앱이 포트 사용 불가 | KeyTyper GUI 실행 실패 | 단일 인스턴스 가드로 "기존 창 복원" |
+| 트레이 상주 중 다른 앱이 포트 사용 불가 | Transfer GUI 실행 실패 | 단일 인스턴스 가드로 "기존 창 복원" |
 | `OpenClipboard` 경합 | 클립보드 읽기 실패 | 재시도 + 실패 시 조용히 skip |
 | 자동 연결 오판 | 엉뚱한 포트 점유 | 배너 검증 후에만 연결, 실패 시 수동 선택으로 폴백 |
 

@@ -86,18 +86,18 @@ This ensures reproducible builds.
 
 To rebuild the disk, check disk/ folder and run ```./create.sh```, tweak to your system if needed. You'll need **dosfstools** (to provide mkdosfs),
 
-### Host tool (KeyTyper, Windows)
+### Host tool (Transfer, Windows)
 
 > **Deprecated:** the Go tools under `3rd/Go/` are no longer maintained. The browser version in
 > [`3rd/Web/`](3rd/Web/) is the supported path for the CDC file tunnel.
 
-The host-side GUI + CDC file tunnel CLI (`3rd/Go/KeyTyper.go`, `3rd/Go/tunnel.go`) is a separate
+The host-side GUI + CDC file tunnel CLI (`3rd/Go/main_transfer.go`, `3rd/Go/tunnel.go`) is a separate
 Go program. On Windows build it with the **GUI subsystem** so no console window
 appears next to the GUI:
 
 ```powershell
 cd 3rd/Go
-go build -ldflags "-H=windowsgui" -o KeyTyper.exe .
+go build -ldflags "-H=windowsgui" -o Transfer.exe .
 ```
 
 or just run the helper script:
@@ -107,7 +107,7 @@ or just run the helper script:
 ```
 
 The `-H=windowsgui` flag is required: without it a console window opens together
-with the GUI. Running `KeyTyper.exe tunnel send|recv ...` from a terminal still
+with the GUI. Running `Transfer.exe tunnel send|recv ...` from a terminal still
 works (the app attaches to the parent console for the CLI).
 
 ### Web version (Transfer, browser)

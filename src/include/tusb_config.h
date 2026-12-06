@@ -94,7 +94,7 @@
 
 #ifdef DH_CDC_ENABLED
 
-// Enable CDC class for debug logging and/or virtual keyboard injection.
+// Enable CDC class: this is the Transfer tunnel's serial port.
 #define CFG_TUD_CDC           1
 
 // Buffer sizes for CDC RX and TX.
@@ -114,7 +114,7 @@ extern int dh_debug_printf(const char *__restrict __format, ...);
 #endif
 
 #ifndef CFG_TUD_CDC
-// Disable CDC class when neither debugging nor injection is enabled.
+// Disable CDC class when neither debugging nor the tunnel is enabled.
 #define CFG_TUD_CDC 0
 #endif
 
@@ -166,17 +166,12 @@ extern int dh_debug_printf(const char *__restrict __format, ...);
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 
 /*==============================================================================
- *  Host: Mass Storage Class (Writer)
- *  Lets the board act as a USB MSC host so it can write files straight to a
- *  flash drive. Everything is driven from core 1 (see diskproto.c).
+ *  Host: Mass Storage Class
+ *  Off — DeskHop has no MSC host. The MSC *device* class below stays: it is what
+ *  the little FAT image in config mode shows the host.
  *==============================================================================*/
 
-#ifndef CFG_TUH_MSC
-#define CFG_TUH_MSC 1
-#endif
-
-// One LUN is all a flash drive ever exposes; each entry costs a few bytes.
-#define CFG_TUH_MSC_MAXLUN 1
+#define CFG_TUH_MSC 0
 
 // Keep the MSC host quiet unless the build is a debug one.
 #ifndef CFG_TUH_MSC_LOG_LEVEL

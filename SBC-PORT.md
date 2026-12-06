@@ -45,13 +45,13 @@ SBC 1대는 1번을 "OTG 2개"로 해결할 수 있고, 2번은 **오히려 나�
 | 파일 | 줄 수 | SBC에서의 대체 |
 |---|---|---|
 | `uart.c`, `dma.h`, `protocol.c`, `include/packet.h` | ~400 | 보드 간 링크 자체가 없음 → 삭제 |
-| `usb_disk.c`, `diskproto.c`, `ramdisk.c`, `usb_descriptors.c`(디스크립터 조립부) | ~1,900 | 커널 gadget(configfs) + 평범한 HTTP 설정 서버 |
+| `ramdisk.c`, `usb_descriptors.c`(디스크립터 조립부) | ~900 | 커널 gadget(configfs) + 평범한 HTTP 설정 서버 |
 | `usb.c`, `hid_parser.c/h`, `hid_report.c` | ~1,000 | 리눅스 커널 HID 스택 (hidraw) |
 | 플래시/부트로더/워치독/태스크 스케줄러(`flash.h`, `setup.c`, `tasks.c`, `watchdog.h`) | ~600 | OS가 대체 |
 | `handlers.c` 중 `send_value()` 동기화부 | ~200 | 삭제 (원격 상태가 없음) |
 
-**주목**: `diskproto/ramdisk/usb_disk`(1,900줄)는 "12KB 저장공간이 없어서 MSC 가상드라이브로
-설정 페이지를 배포"하는 트릭이다. SBC에서는 그냥 `localhost:8080`이면 되므로 통째로 사라진다.
+**주목**: `ramdisk` 는 "12KB 저장공간이 없어서 MSC 가상드라이브로 설정 페이지를 배포"하는 트릭이다.
+(스틱에 직접 쓰던 Writer 경로 — `diskproto.c`, `usb_disk.c`, FatFs — 는 제거되어 이 목록에 없다.) SBC에서는 그냥 `localhost:8080`이면 되므로 통째로 사라진다.
 WebHID도, udev 규칙도, "크롬에서만 동작" 제약도 없어진다. `webconfig/`는 그대로 재사용.
 
 ### 2.2 살아남는 것 (약 1,300~1,600줄)

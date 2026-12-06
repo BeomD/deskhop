@@ -1,13 +1,11 @@
-//go:build transfer
-
 package main
 
 // =============================================================================
 //  Transfer GUI 의 상태 + 핸들러
 //
-//  KeyTyper GUI 에서 분리한 파일 전송(CDC 터널) 전용 UI 코드. 이 파일은
-//  -tags transfer 빌드에만 포함된다(KeyTyper 기본 빌드에는 들어가지 않음).
-//  하위 계층(openCDC, listComPorts, tunnel.go 등)은 태그 없는 공용 파일을 쓴다.
+//  파일 전송(CDC 터널) 전용 UI 코드. 목적지 선택(터널 / 보드 USB 메모리)과
+//  Writer 세션 연동은 제거되어 터널 하나만 다룬다. 시리얼 계층은 cdc.go,
+//  프로토콜/터널은 tunnel.go 에 있다.
 // =============================================================================
 
 import (
@@ -39,14 +37,6 @@ type transferUI struct {
 
 	filePath *walk.LineEdit
 	saveDir  *walk.LineEdit
-
-	// 목적지 선택 / 보드 USB 메모리 (transfer_stick_ui.go, transfer_dest.go)
-	destCombo *walk.ComboBox
-	stickDir  *walk.LineEdit
-	stickInfo *walk.Label
-	stick     *stickConn // tunnelMu 로 보호한다(같은 CDC 포트를 공유하므로)
-
-	destInit bool // 콤보 초기값을 이미 맞췄는지
 
 	sendBar  *walk.ProgressBar
 	sendInfo *walk.Label
@@ -219,7 +209,6 @@ func (u *transferUI) disconnectTunnel() {
 	if con != nil && con != cur {
 		con.Close() // 연결 대기 루프를 중단시킨다
 	}
-	u.closeStickSession() // 같은 포트를 쓰므로 함께 정리한다
 
 	u.mw.Synchronize(func() {
 		u.tunnelBtn.SetText("CDC 터널 연결")
@@ -252,24 +241,6 @@ func (u *transferUI) watchRoles(t *Tunnel) {
 		}
 		u.updateRoleLabel(t)
 	}
-}
-
-// onConnectClick 은 [목적지] 에 따라 터널 또는 보드 USB 세션을 열고/닫는다.
-func (u *transferUI) onConnectClick() {
-	if u.dest() == destStick {
-		u.onStickConnect()
-		return
-	}
-	u.onTunnelConnect()
-}
-
-// onSendFile 은 [전송] 버튼 — 목적지에 따라 갈린다.
-func (u *transferUI) onSendFile() {
-	if u.dest() == destStick {
-		u.onStickSendFile()
-		return
-	}
-	u.onTunnelSendFile()
 }
 
 // wait=true 이면 상대편을 무기한 기다리는 "연결 대기" 모드로 시도한다.

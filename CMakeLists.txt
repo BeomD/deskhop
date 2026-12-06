@@ -8,17 +8,7 @@ set(VERSION_MINOR 80)
 ## Release Type Selection
 option(DH_DEBUG "Build a debug version" OFF)
 option(DH_DEBUG_CDC_FLASH "Enable CDC command to trigger bootloader mode" OFF)
-option(DH_CDC_INJECT "Enable the CDC (virtual serial) port: Transfer tunnel, Writer disk protocol, and 'KI'-prefixed keyboard injection" ON)
-option(DH_USB_DISK "Build the Writer variant (write files to a USB flash drive)" ON)
-option(DH_DISK_EXFAT "Support exFAT volumes on the flash drive (+~7 KB flash, +~8 KB RAM)" ON)
-
-## USB disk support is ON by default so the Writer app works out of the box;
-## configuring with -DDH_USB_DISK=OFF turns the firmware back into plain DeskHop
-## (the -D defines themselves are added further down, after add_executable).
-##
-## exFAT is ON by default as well: most >= 64 GB sticks ship exFAT, and without
-## it such a stick mounts as "no media". Build with -DDH_DISK_EXFAT=OFF if the
-## ~7 KB of extra flash or ~8 KB of RAM is needed elsewhere.
+option(DH_CDC_INJECT "Enable the CDC (virtual serial) port: the Transfer tunnel" ON)
 
 ## Hardware Configuration
 set(DP_PIN_DEFAULT 14 CACHE STRING "Default USB D+ Pin Number")
@@ -82,41 +72,14 @@ set(COMMON_SOURCES
   ${SRC_DIR}/usb.c
   ${SRC_DIR}/main.c
   ${SRC_DIR}/ramdisk.c
-  ${SRC_DIR}/usb_disk.c
-  ${SRC_DIR}/diskproto.c
   ${PICO_TINYUSB_PATH}/src/portable/raspberrypi/pio_usb/dcd_pio_usb.c
   ${PICO_TINYUSB_PATH}/src/portable/raspberrypi/pio_usb/hcd_pio_usb.c
 )
 
 ## Include Directories
-## FatFs (Writer): vendored so the build does not need an extra fetch step.
-set(FATFS_DIR ${CMAKE_CURRENT_LIST_DIR}/lib/fatfs)
-
-if (DH_USB_DISK)
-  list(APPEND COMMON_SOURCES
-    ${FATFS_DIR}/ff.c
-    ${FATFS_DIR}/ffunicode.c
-  )
-
-  ## TinyUSB's own CMake file list forgets the MSC *host* class driver (it is
-  ## present in the source tree, just never compiled), so add it here.
-  set(TUH_MSC_SOURCE ${PICO_TINYUSB_PATH}/src/class/msc/msc_host.c)
-
-  if (EXISTS ${TUH_MSC_SOURCE})
-    list(APPEND COMMON_SOURCES ${TUH_MSC_SOURCE})
-  else()
-    message(FATAL_ERROR
-      "Writer needs TinyUSB's MSC host driver, but ${TUH_MSC_SOURCE} is missing.\n"
-      "Your pico-sdk submodule is probably incomplete -- run\n"
-      "    git submodule update --init --recursive\n"
-      "inside pico-sdk, or build with -DDH_USB_DISK=OFF.")
-  endif()
-endif()
-
 set(COMMON_INCLUDES
   ${SRC_DIR}/include
   ${PICO_PIO_USB_DIR}/src
-  ${FATFS_DIR}
 )
 
 ## Library Dependencies
@@ -154,13 +117,10 @@ target_compile_definitions(${binary}
     PIO_USB_USE_TINYUSB=${PIO_USE_TINYUSB}
     PIO_USB_DP_PIN_DEFAULT=${DP_PIN_DEFAULT}
     __disk_file_path__="${DISK_BIN}"
-    ## Core 1 runs the MSC host stack *and* FatFs, and msc_wait() pumps
-    ## tuh_task() from inside a FatFs call, so a USB enumeration (1240 B of
-    ## stack for enumerate_device alone) lands on top of the f_open/f_write
-    ## chain. The SDK default is 0x800 (2 KB), which overflows -> hard fault
-    ## -> the board re-enumerates and the host's WriteFile fails with
-    ## ERROR_INVALID_FUNCTION ("장치가 명령을 인식하지 못합니다").
-    ## SCRATCH_X is a 4 KB region and .scratch_x is empty, so use all of it.
+    ## Core 1 runs the USB host stack (PIO-USB + TinyUSB host, 1240 B of stack
+    ## for enumerate_device alone). The SDK default is 0x800, which is tight for
+    ## deep hub/device enumeration; SCRATCH_X is a 4 KB region and .scratch_x is
+    ## empty, so use all of it.
     PICO_CORE1_STACK_SIZE=0x1000
 )
 
@@ -177,13 +137,6 @@ if (DH_CDC_INJECT)
   add_definitions(-DDH_CDC_INJECT)
 endif()
 
-if (DH_USB_DISK)
-  add_definitions(-DDH_USB_DISK)
-endif()
-
-if (DH_DISK_EXFAT)
-  add_definitions(-DDH_DISK_EXFAT)
-endif()
   
 target_include_directories(${binary} PUBLIC ${COMMON_INCLUDES})
 target_link_libraries(${binary} PUBLIC ${COMMON_LINK_LIBRARIES})

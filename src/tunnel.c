@@ -70,9 +70,17 @@ static tunnel_state_t tn;
    else -> relayed to the peer board untouched). While a disk session is up the
    tunnel stays completely silent, and if the host goes quiet for this long we
    hand the port back so a crashed Writer app cannot mute DeskHop forever. */
-#define DISK_IDLE_RELEASE_US 1500000ull
+#define DISK_IDLE_RELEASE_US 5000000ull
 
+/* Last time the disk session showed signs of life. Updated on CDC receive *and*
+   whenever core 1 finishes a disk operation, because one command can take a
+   while: OPEN pre-allocates the whole cluster chain with f_expand(), which is
+   seconds of FAT traffic on a multi-gigabyte file with 32 KB clusters. Judging
+   liveness by received bytes alone would reset the session right in the middle
+   of that. */
 static uint64_t disk_last_rx_us;
+
+void tunnel_disk_touch(void) { disk_last_rx_us = time_us_64(); }
 #endif
 
 /* ==========================================================================
@@ -125,11 +133,11 @@ static uint32_t rx_pop(uint8_t *dst, uint32_t n) {
  *  Enable / reset
  * ========================================================================== */
 
-/* The tunnel is usable whenever the peer host has the CDC port open and the
-   local board is not busy typing (mirror mode). */
+/* The tunnel is usable whenever the peer host has the CDC port open and is not
+   using that same port to inject keystrokes. */
 static bool tunnel_enabled(void) {
 #ifdef DH_CDC_ENABLED
-    return (!global_state.mirror_mode && tud_cdc_n_connected(0));
+    return (!cdc_inject_active() && tud_cdc_n_connected(0));
 #else
     return false;
 #endif
@@ -155,12 +163,51 @@ static void tunnel_reset(void) {
  *  CDC receive path (core 0)
  * ========================================================================== */
 
+/* Route n host bytes: the disk protocol gets first refusal (it only claims the
+   bytes of a "DW" frame, in order), and whatever it does not claim is relayed to
+   the peer board. */
+void tunnel_cdc_push(const uint8_t *buf, uint32_t n) {
+#ifdef DH_CDC_ENABLED
+#ifdef DH_USB_DISK
+    uint8_t relay[64];
+
+    while (n > 0) {
+        uint32_t room = dp_rx_room();
+
+        /* Core 1 is behind: drop rather than split a disk frame. The only caller
+           that can see this is the 2-byte prefix hand-off, which happens before
+           any disk session exists. */
+        if (room == 0)
+            return;
+
+        uint32_t take = (n > room) ? room : n;
+
+        if (take > sizeof(relay))
+            take = sizeof(relay);
+
+        uint32_t relay_len = 0;
+
+        dp_feed(buf, take, relay, sizeof(relay), &relay_len);
+
+        if (relay_len)
+            tx_push(relay, relay_len);
+
+        disk_last_rx_us = time_us_64();
+
+        buf += take;
+        n -= take;
+    }
+#else
+    tx_push(buf, n);
+#endif
+
+    tn.host_started = true; /* host is now talking to us: stop the banner */
+#endif
+}
+
 void tunnel_cdc_rx(void) {
 #ifdef DH_CDC_ENABLED
     uint8_t buf[64];
-#ifdef DH_USB_DISK
-    uint8_t relay[sizeof(buf)];
-#endif
 
     /* Nothing to do unless the host actually has the port open. */
     if (!tud_cdc_n_connected(0))
@@ -202,19 +249,7 @@ void tunnel_cdc_rx(void) {
         if (!n)
             return;
 
-#ifdef DH_USB_DISK
-        uint32_t relay_len = 0;
-
-        dp_feed(buf, n, relay, sizeof(relay), &relay_len);
-
-        if (relay_len)
-            tx_push(relay, relay_len);
-
-        disk_last_rx_us = time_us_64();
-#else
-        tx_push(buf, n);
-#endif
-        tn.host_started = true; /* host is now talking to us: stop the banner */
+        tunnel_cdc_push(buf, n);
     }
 #endif
 }

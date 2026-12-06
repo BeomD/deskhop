@@ -40,6 +40,14 @@ type transferUI struct {
 	filePath *walk.LineEdit
 	saveDir  *walk.LineEdit
 
+	// 목적지 선택 / 보드 USB 메모리 (transfer_stick_ui.go, transfer_dest.go)
+	destCombo *walk.ComboBox
+	stickDir  *walk.LineEdit
+	stickInfo *walk.Label
+	stick     *stickConn // tunnelMu 로 보호한다(같은 CDC 포트를 공유하므로)
+
+	destInit bool // 콤보 초기값을 이미 맞췄는지
+
 	sendBar  *walk.ProgressBar
 	sendInfo *walk.Label
 	recvBar  *walk.ProgressBar
@@ -153,10 +161,14 @@ func (u *transferUI) onPickSaveDir() {
 	}
 }
 
-// 저장 폴더 경로 (UI 접근은 Synchronize 로).
+// 저장 폴더 경로.
+//
+// 예전에는 mw.Synchronize 로 감싸 값을 받아오려 했는데, walk 의 Synchronize 는
+// 비동기(post)라 그 블록이 나중에 실행된다 — 즉 s 는 항상 빈 문자열이었고 저장
+// 폴더는 늘 기본값으로 떨어졌다. 이 함수는 UI 스레드(핸들러)에서만 불리므로
+// 그냥 바로 읽는다.
 func (u *transferUI) saveDirPath() string {
-	var s string
-	u.mw.Synchronize(func() { s = strings.TrimSpace(u.saveDir.Text()) })
+	s := strings.TrimSpace(u.saveDir.Text())
 	if s == "" {
 		s = defaultSaveDir()
 	}
@@ -207,6 +219,7 @@ func (u *transferUI) disconnectTunnel() {
 	if con != nil && con != cur {
 		con.Close() // 연결 대기 루프를 중단시킨다
 	}
+	u.closeStickSession() // 같은 포트를 쓰므로 함께 정리한다
 
 	u.mw.Synchronize(func() {
 		u.tunnelBtn.SetText("CDC 터널 연결")
@@ -239,6 +252,24 @@ func (u *transferUI) watchRoles(t *Tunnel) {
 		}
 		u.updateRoleLabel(t)
 	}
+}
+
+// onConnectClick 은 [목적지] 에 따라 터널 또는 보드 USB 세션을 열고/닫는다.
+func (u *transferUI) onConnectClick() {
+	if u.dest() == destStick {
+		u.onStickConnect()
+		return
+	}
+	u.onTunnelConnect()
+}
+
+// onSendFile 은 [전송] 버튼 — 목적지에 따라 갈린다.
+func (u *transferUI) onSendFile() {
+	if u.dest() == destStick {
+		u.onStickSendFile()
+		return
+	}
+	u.onTunnelSendFile()
 }
 
 // wait=true 이면 상대편을 무기한 기다리는 "연결 대기" 모드로 시도한다.

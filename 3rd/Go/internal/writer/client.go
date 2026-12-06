@@ -29,8 +29,8 @@ type Port interface {
 // Errors returned by the client.
 var (
 	// ErrTimeout means the board did not answer in time. The usual causes are
-	// a wrong COM port, the board sitting in mirror mode, or a firmware
-	// without the Writer variant flashed.
+	// a wrong COM port, a board whose firmware has no Writer support
+	// (DH_USB_DISK=OFF), or a USB stick that stopped responding.
 	ErrTimeout = errors.New("보드 응답 타임아웃")
 	// ErrCancelled is returned when the caller closed the cancel channel.
 	ErrCancelled = errors.New("사용자가 취소했습니다")
@@ -44,6 +44,8 @@ var (
 const (
 	defaultCtlTimeout  = 2 * time.Second
 	defaultDataTimeout = 15 * time.Second
+	// OPEN pre-allocates the whole file on the board; see Client.OpenTimeout.
+	defaultOpenTimeout = 20 * time.Second
 	defaultAttempts    = 4
 	pollInterval       = 2 * time.Millisecond
 )
@@ -183,6 +185,13 @@ type Client struct {
 
 	CtlTimeout  time.Duration
 	DataTimeout time.Duration
+
+	// OpenTimeout is separate from CtlTimeout because OPEN can legitimately
+	// take seconds: the board lays the whole file out as one contiguous
+	// cluster chain with f_expand(), and on a multi-gigabyte file with 32 KB
+	// clusters that is thousands of FAT sector writes. Treating it like any
+	// other control command (2 s) would abort a perfectly healthy transfer.
+	OpenTimeout time.Duration
 }
 
 // New returns a client reading and writing through p.
@@ -192,6 +201,7 @@ func New(p Port) *Client {
 		buf:         make([]byte, 4096),
 		CtlTimeout:  defaultCtlTimeout,
 		DataTimeout: defaultDataTimeout,
+		OpenTimeout: defaultOpenTimeout,
 	}
 }
 
@@ -356,6 +366,9 @@ func (c *Client) Stat() (DiskInfo, error) {
 
 // Open starts a file. path is relative to the drive root, '/'-separated and
 // UTF-8 encoded; missing parent directories are created by the board.
+//
+// This is the one slow command in the protocol (see OpenTimeout), so it does its
+// own request loop instead of going through request().
 func (c *Client) Open(path string, size uint32, resume bool) (OpenResult, error) {
 	clean, err := cleanPath(path)
 	if err != nil {
@@ -380,9 +393,28 @@ func (c *Client) Open(path string, size uint32, resume bool) (OpenResult, error)
 	payload = append(payload, clean...)
 	payload = append(payload, 0)
 
-	f, err := c.request("OPEN", TOpen, payload, TOpenAck, defaultAttempts)
-	if err != nil {
-		return OpenResult{}, err
+	timeout := c.OpenTimeout
+	if timeout <= 0 {
+		timeout = defaultOpenTimeout
+	}
+	var f Frame
+	var lastErr error
+	for i := 0; i < defaultAttempts; i++ {
+		if err := c.port.Write(Encode(TOpen, payload)); err != nil {
+			return OpenResult{}, err
+		}
+		f, err = c.expect("OPEN", timeout, TOpenAck)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrTimeout) {
+			return OpenResult{}, err
+		}
+		lastErr = err
+		c.logf("OPEN: 응답 없음 (%d/%d) — 디스크 선할당 중일 수 있음", i+1, defaultAttempts)
+	}
+	if lastErr != nil {
+		return OpenResult{}, lastErr
 	}
 	if len(f.Payload) < 5 {
 		return OpenResult{}, fmt.Errorf("OPEN_ACK 길이 이상: %d", len(f.Payload))

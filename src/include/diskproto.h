@@ -110,4 +110,10 @@ bool dp_session_active(void);
    blocking FatFs/MSC work (pumping tuh_task() while it waits). */
 void dp_task(void);
 
+/* Implemented in tunnel.c. Keeps the disk session's idle watchdog fed: the timer
+   is normally driven by received bytes, but a single command can sit inside
+   FatFs for seconds (OPEN pre-allocates with f_expand), so core 1 calls this
+   whenever it gets work done. */
+void tunnel_disk_touch(void);
+
 #endif /* _DISKPROTO_H_ */

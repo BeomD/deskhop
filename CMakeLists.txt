@@ -8,7 +8,7 @@ set(VERSION_MINOR 80)
 ## Release Type Selection
 option(DH_DEBUG "Build a debug version" OFF)
 option(DH_DEBUG_CDC_FLASH "Enable CDC command to trigger bootloader mode" OFF)
-option(DH_CDC_INJECT "Enable virtual keyboard injection over CDC (used by mirror mode)" ON)
+option(DH_CDC_INJECT "Enable the CDC (virtual serial) port: Transfer tunnel, Writer disk protocol, and 'KI'-prefixed keyboard injection" ON)
 option(DH_USB_DISK "Build the Writer variant (write files to a USB flash drive)" ON)
 option(DH_DISK_EXFAT "Support exFAT volumes on the flash drive (+~7 KB flash, +~8 KB RAM)" ON)
 

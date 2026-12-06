@@ -28,7 +28,9 @@ enum packet_type_e {
     GAMING_MODE_MSG      = 13,
     CONSUMER_CONTROL_MSG = 14,
     SYSTEM_CONTROL_MSG   = 15,
-    MIRROR_MODE_MSG      = 16,
+    /* 16 was MIRROR_MODE_MSG. Input mirroring (copy keys to the other output)
+       was removed; the CDC port now picks its stream from the first two bytes
+       instead of from a mirrored-state flag. The value is retired, not reused. */
     SAVE_CONFIG_MSG      = 18,
     REBOOT_MSG           = 19,
     GET_VAL_MSG          = 20,

@@ -153,54 +153,133 @@ void tud_umount_cb(void) {
 }
 
 #ifdef DH_CDC_ENABLED
+/* ==========================================================================
+ *  CDC port arbitration
+ *
+ *  One CDC port, three mutually exclusive streams:
+ *
+ *    "KI"    virtual keyboard injection (KeyTyper): 8-byte HID reports follow
+ *    "DW"    Writer disk session   (diskproto.c)
+ *    "DH"    Transfer tunnel       (tunnel.c)
+ *
+ *  The first two bytes of a connection decide. This replaces the old
+ *  mirror-mode flag, which had the side effect of switching the port between
+ *  keystrokes and data -- so a file transfer and the keyboard mirroring hotkey
+ *  could not coexist, and the user had to toggle a hotkey first.
+ *
+ *  Injection is now opt-in per connection by the host app (KeyTyper sends "KI"
+ *  right after opening the port). No hotkey, and it cannot be entered by
+ *  accident: no tunnel or disk frame starts with 'K'.
+ * ========================================================================== */
+
+static uint8_t cdc_prefix[2];
+static uint8_t cdc_prefix_len; /* bytes sniffed so far for this connection */
+static bool cdc_routed;        /* prefix decided, stream type known        */
+static bool cdc_inject;        /* stream is HID reports, not tunnel data   */
+
+/* True while the host is injecting keystrokes: the tunnel must stay silent (no
+   role banner, no relay bytes) or it would garble the report stream. */
+bool cdc_inject_active(void) { return cdc_inject; }
+
+static void cdc_route_reset(void) {
+    cdc_prefix_len = 0;
+    cdc_routed     = false;
+    cdc_inject     = false;
+}
+
+/* Dropping DTR means the host closed the port: the next open starts a new
+   stream and has to be sniffed again. */
+void tud_cdc_line_state_cb(uint8_t itf, bool dtr, bool rts) {
+    (void) rts;
+
+    if (itf == 0 && !dtr)
+        cdc_route_reset();
+}
+
+static void cdc_inject_bytes(const uint8_t *buf, uint32_t n) {
+    static uint8_t report[KBD_REPORT_LENGTH];
+    static uint8_t len = 0;
+
+    /* Frames are exactly one HID keyboard report (modifier + 6 keycodes). */
+    for (uint32_t i = 0; i < n; i++) {
+        report[len++] = buf[i];
+
+        if (len >= KBD_REPORT_LENGTH) {
+            inject_keyboard_report(&global_state, report, KBD_REPORT_LENGTH);
+            len = 0;
+        }
+    }
+}
+
 /* Called when the host sends data over the CDC (virtual serial) interface. */
 void tud_cdc_rx_cb(uint8_t itf) {
-    /* The data tunnel only uses CDC interface 0. Anything else is ignored. */
+    /* Everything here uses CDC interface 0. Anything else is ignored. */
     if (itf != 0)
         return;
 
-    /* In mirror mode the CDC port carries virtual keyboard reports instead. */
-    if (!global_state.mirror_mode) {
-        tunnel_cdc_rx();
-        return;
-    }
-
-    static uint8_t inject_buf[KBD_REPORT_LENGTH];
-    static uint8_t inject_len = 0;
     uint8_t buf[64];
-    uint32_t count = tud_cdc_n_available(itf);
 
-    if (count == 0)
-        return;
+    /* 1) Hold back the first two bytes of a connection until we know which
+          stream this is. Both sniffed bytes are then handed to the chosen path,
+          so nothing is lost and no frame is ever split. */
+    if (!cdc_routed) {
+        uint32_t avail = tud_cdc_n_available(itf);
 
-    if (count > sizeof(buf))
-        count = sizeof(buf);
+        if (avail == 0)
+            return;
 
-    count = tud_cdc_n_read(itf, buf, count);
+        uint32_t want = (uint32_t) (2 - cdc_prefix_len);
+
+        if (want > avail)
+            want = avail;
+
+        cdc_prefix_len += (uint8_t) tud_cdc_n_read(itf, cdc_prefix + cdc_prefix_len, want);
+
+        if (cdc_prefix_len < 2)
+            return;
+
+        cdc_routed = true;
+
+        if (cdc_prefix[0] == 'K' && cdc_prefix[1] == 'I') {
+            cdc_inject     = true;
+            cdc_prefix_len = 0; /* the marker itself is not data */
+        }
 
 #ifdef DH_DEBUG_CDC_FLASH
-    if (count >= 5 && memcmp(buf, "flash", 5) == 0) {
-        reset_usb_boot(0, 0);
-        return;
-    }
-#endif
+        if (cdc_prefix[0] == 'f' && cdc_prefix[1] == 'l') {
+            char rest[3];
 
-    /* Virtual keys are only accepted while mirror mode is enabled. Drop any
-       leftover bytes otherwise so a re-enabled stream starts frame-aligned. */
-    if (!global_state.mirror_mode) {
-        inject_len = 0;
-        return;
-    }
-
-    /* Frames are exactly one HID keyboard report (modifier + 6 keycodes). */
-    for (uint32_t i = 0; i < count; i++) {
-        inject_buf[inject_len++] = buf[i];
-
-        if (inject_len >= KBD_REPORT_LENGTH) {
-            inject_keyboard_report(&global_state, inject_buf, KBD_REPORT_LENGTH);
-            inject_len = 0;
+            if (tud_cdc_n_read(itf, rest, 3) == 3 && memcmp(rest, "ash", 3) == 0) {
+                reset_usb_boot(0, 0);
+                return;
+            }
         }
+#endif
     }
+
+    /* 2) Injection stream: collect 8-byte reports. */
+    if (cdc_inject) {
+        uint32_t count = tud_cdc_n_available(itf);
+
+        if (count == 0)
+            return;
+
+        if (count > sizeof(buf))
+            count = sizeof(buf);
+
+        count = tud_cdc_n_read(itf, buf, count);
+        cdc_inject_bytes(buf, count);
+        return;
+    }
+
+    /* 3) Data stream: replay the sniffed prefix, then let the tunnel/disk path
+          drain the FIFO as usual. */
+    if (cdc_prefix_len) {
+        tunnel_cdc_push(cdc_prefix, cdc_prefix_len);
+        cdc_prefix_len = 0;
+    }
+
+    tunnel_cdc_rx();
 }
 #endif
 

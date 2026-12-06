@@ -463,6 +463,18 @@ func (c *cdcPort) read(buf []byte) (int, error) {
     return int(n), nil
 }
 
+// startKeyInjection 은 펌웨어에 "이 연결은 키 주입용"임을 알린다.
+//
+// 예전에는 보드의 미러 모드가 켜져 있어야만 주입이 받아들여졌다(핫키로 토글).
+// 미러 모드를 없애면서, 주입을 쓰는 쪽이 연결 직후 이 두 바이트를 보내는 방식으로
+// 바꿨다. USB CDC 는 순서를 보장하므로 이 뒤에 오는 8바이트 리포트들이 바로
+// 이어진다.
+const keyInjectMarker = "KI"
+
+func (c *cdcPort) startKeyInjection() error {
+	return c.write([]byte(keyInjectMarker))
+}
+
 func (c *cdcPort) close() {
     if c.h != 0 {
         procCloseHandle.Call(uintptr(c.h))
@@ -910,6 +922,14 @@ func (u *ui) sendText(text string, batch int) {
                 u.log("──────────────────────────────")
                 return
             }
+            // 펌웨어는 CDC 포트의 첫 두 바이트로 스트림을 정한다. 키 주입을 쓰려면
+            // 연결 직후 "KI" 를 보내야 한다(미러 모드 토글을 없앤 대신).
+            if err := p.startKeyInjection(); err != nil {
+                u.log("키 주입 모드 전환 실패: " + err.Error())
+                p.close()
+                u.log("──────────────────────────────")
+                return
+            }
             sink = &cdcSink{p: p, onErr: func(e error) { u.log("  [CDC 오류] " + e.Error()) }}
             defer sink.close()
         } else {
@@ -919,7 +939,7 @@ func (u *ui) sendText(text string, batch int) {
         u.log("──────────────────────────────")
         u.log(fmt.Sprintf("전송 대상 문자: %d개 (제외: %d개)", len(toks), skipped))
         if useCDC {
-            u.log("CDC 주입 모드: " + port + " (DeskHop 미러 모드가 켜져 있어야 함)")
+            u.log("CDC 주입 모드: " + port + " (\"KI\" 로 키 주입 스트림을 연다)")
             u.log(fmt.Sprintf("%d ms 후 전송을 시작합니다... (Stop 으로 취소 가능)", delayMs))
         } else {
             u.log(fmt.Sprintf("%d ms 안에 대상 창에 포커스를 두세요... (Stop 으로 취소 가능)", delayMs))

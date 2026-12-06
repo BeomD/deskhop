@@ -74,6 +74,22 @@ try {
   initError = e;
 }
 
+// WebUSB 전환 경로도 같은 샌드박스에서 한 번 더 탄다(장치 0개 스텁).
+const usb = {
+  getDevices: async () => [],
+  addEventListener() {},
+  requestDevice: async () => { throw new Error('stub: no usb'); },
+};
+navigator.usb = usb;
+let transportError = null;
+try {
+  getEl('transportSel').value = 'webusb';
+  getEl('transportSel').dispatch('change');
+  await new Promise((r) => setTimeout(r, 150));
+} catch (e) {
+  transportError = e;
+}
+
 const logs = getEl('log').value.split('\r\n').filter(Boolean);
 const captures = [];
 let unhandled = null;
@@ -92,6 +108,11 @@ ok('저장 폴더 핸들 없이도 자동 연결이 예외를 던지지 않음',
 ok('외부 참조(css/js) 없는 자체완결 단일 파일', externalRefs.length === 0, externalRefs.join(', '));
 ok('data-part 로 ①/② 스크립트 블록을 모두 찾음', APP.length > 1000 && UI.length > 1000, `${APP.length}/${UI.length}자`);
 ok('마크업에 인라인 <style> 포함', html.includes('<style>'));
+ok('webusb 전환이 예외 없이 동작함', !transportError, transportError ? String(transportError && transportError.message) : '');
+ok('webusb 전환 시 USB 행 표시/시리얼 행 숨김', getEl('usbRow').style.display !== 'none' && getEl('serialRow').style.display === 'none',
+  `usb=${getEl('usbRow').style.display} serial=${getEl('serialRow').style.display}`);
+ok('webusb 전환 로그가 남음', logs.some((l) => l.includes('WebUSB 장치')), logs.slice(-3).join(' | '));
+ok('Web Serial 포트 필터에 HS 브리지 PID 포함', APP.includes('0xd001') && UI.includes('0xd001'));
 
 let failed = 0;
 for (const c of checks) {

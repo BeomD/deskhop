@@ -28,6 +28,11 @@
 
 #include "usb_disk.h"
 
+/* Weak fallback so the host-side test harness can link this file alone
+   (tests/diskproto/run.sh has no tunnel.c). In firmware the strong definition in
+   tunnel.c wins. */
+__attribute__((weak)) void tunnel_disk_touch(void) {}
+
 #if defined(__GNUC__)
 #define DP_BARRIER() __asm volatile("" ::: "memory")
 #else
@@ -693,6 +698,11 @@ static void consume_byte(uint8_t b) {
 
 void dp_task(void) {
     usb_disk_poll();
+
+    /* Any disk work counts as activity for the host-idle watchdog, so a slow
+       FatFs call (OPEN pre-allocates with f_expand) cannot be mistaken for a
+       host that walked away. */
+    tunnel_disk_touch();
 
     if (reset_pending) {
         reset_pending = false;

@@ -73,24 +73,6 @@ void toggle_gaming_mode_handler(device_t *state, hid_keyboard_report_t *report) 
     send_value(state->gaming_mode, GAMING_MODE_MSG);
 };
 
-/* This key combo toggles input mirroring mode (keys are copied to the other PC).
-   Enabling mirroring also enables virtual (CDC) keyboard injection, so scripts
-   running on the host can feed keys into the local output. */
-void toggle_mirror_mode_handler(device_t *state, hid_keyboard_report_t *report) {
-    state->mirror_mode ^= 1;
-
-    /* When turning mirroring off, release any copied or injected keys
-       so they don't get stuck. */
-    if (!state->mirror_mode) {
-        static hid_keyboard_report_t empty_report = {0};
-        memset(&state->remote_kbd_state, 0, sizeof(state->remote_kbd_state));
-        queue_packet((uint8_t *)&empty_report, KEYBOARD_REPORT_MSG, KBD_REPORT_LENGTH);
-        queue_kbd_report(&empty_report, state);
-    }
-
-    send_value(state->mirror_mode, MIRROR_MODE_MSG);
-};
-
 /* This key combo locks both outputs simultaneously */
 void screenlock_hotkey_handler(device_t *state, hid_keyboard_report_t *report) {
     hid_keyboard_report_t lock_report = {0}, release_keys = {0};
@@ -291,18 +273,6 @@ void handle_proxy_msg(uart_packet_t *packet, device_t *state) {
 /* Process relative mouse command */
 void handle_toggle_gaming_msg(uart_packet_t *packet, device_t *state) {
     state->gaming_mode = packet->data[0];
-}
-
-/* Keep the mirroring mode state in sync with the other board */
-void handle_mirror_mode_msg(uart_packet_t *packet, device_t *state) {
-    state->mirror_mode = packet->data[0];
-
-    /* No new virtual keys are accepted once mirroring is off; release any held */
-    if (!state->mirror_mode) {
-        static hid_keyboard_report_t empty_report = {0};
-        memset(&state->remote_kbd_state, 0, sizeof(state->remote_kbd_state));
-        queue_kbd_report(&empty_report, state);
-    }
 }
 
 /* Process api communication messages */

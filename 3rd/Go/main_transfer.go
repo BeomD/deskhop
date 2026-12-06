@@ -20,10 +20,18 @@ import (
 )
 
 func main() {
-	// 헤드리스 CLI: Transfer tunnel send/recv ...
-	if len(os.Args) >= 2 && os.Args[1] == "tunnel" {
-		attachParentConsole()
-		os.Exit(runTunnelCLI(os.Args[2:]))
+	// 헤드리스 CLI:
+	//   Transfer tunnel send|recv ...   상대 PC 로/에서
+	//   Transfer stick --port COM7 ...  보드 USB 메모리로
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "tunnel":
+			attachParentConsole()
+			os.Exit(runTunnelCLI(os.Args[2:]))
+		case "stick":
+			attachParentConsole()
+			os.Exit(runStickCLI(os.Args[2:]))
+		}
 	}
 	hideStrayConsole()
 	runTransfer()
@@ -45,9 +53,33 @@ func runTransfer() {
 				Children: []Widget{
 					ComboBox{AssignTo: &u.portCombo, Editable: true, Model: []string{}, MinSize: Size{140, 0}},
 					PushButton{AssignTo: &u.refreshBtn, Text: "포트 새로고침", OnClicked: u.refreshPorts},
-					PushButton{AssignTo: &u.tunnelBtn, Text: "CDC 터널 연결", OnClicked: u.onTunnelConnect},
+					PushButton{AssignTo: &u.tunnelBtn, Text: "CDC 터널 연결", OnClicked: u.onConnectClick},
 					CheckBox{AssignTo: &u.waitPeer, Text: "연결 대기 (상대편을 기다림)", OnClicked: u.onWaitPeerToggle},
 					Label{AssignTo: &u.tunnelRole, Text: "역할: (미연결)"},
+				},
+			},
+
+			Label{Text: "목적지 (전송할 곳을 고르세요):"},
+			Composite{
+				Layout: HBox{},
+				Children: []Widget{
+					ComboBox{
+						AssignTo:               &u.destCombo,
+						Model:                  []string{"상대 PC (CDC 터널)", "보드 USB 메모리 (Writer)"},
+						MinSize:                Size{220, 0},
+						OnCurrentIndexChanged: u.onDestChanged,
+					},
+					PushButton{Text: "디스크 상태", OnClicked: u.onStickStat},
+					PushButton{Text: "안전 제거(EJECT)", OnClicked: u.onStickEject},
+					Label{AssignTo: &u.stickInfo, Text: "디스크: —", MinSize: Size{360, 0}},
+				},
+			},
+
+			Composite{
+				Layout: HBox{},
+				Children: []Widget{
+					Label{Text: "보드 메모리 저장 경로 (비우면 루트):"},
+					LineEdit{AssignTo: &u.stickDir, MinSize: Size{220, 0}},
 				},
 			},
 
@@ -58,7 +90,7 @@ func runTransfer() {
 					LineEdit{AssignTo: &u.filePath, MinSize: Size{260, 0}},
 					PushButton{Text: "파일 선택", OnClicked: u.onPickFile},
 					PushButton{Text: "폴더 선택", OnClicked: u.onPickSendFolder},
-					PushButton{Text: "터널로 전송", OnClicked: u.onTunnelSendFile},
+					PushButton{Text: "전송", OnClicked: u.onSendFile},
 				},
 			},
 
@@ -69,7 +101,7 @@ func runTransfer() {
 					PushButton{Text: "대기열에 추가", OnClicked: u.onQueueAdd},
 					PushButton{Text: "선택 제거", OnClicked: u.onQueueRemove},
 					PushButton{Text: "대기열 비우기", OnClicked: u.onQueueClear},
-					PushButton{Text: "대기열 전송 시작", OnClicked: u.onQueueSend},
+					PushButton{Text: "대기열 전송 시작", OnClicked: u.dispatchQueueSend},
 					PushButton{Text: "전송 취소", OnClicked: u.onQueueCancel},
 					Label{AssignTo: &u.queueInfo, Text: "대기열 0개"},
 				},
@@ -113,6 +145,7 @@ func runTransfer() {
 	u.refreshPorts()
 	u.queueRefresh()
 	u.saveDir.SetText(defaultSaveDir())
+	u.initDest()
 
 	// 실행 중에는 고정 키/필터 키 단축키를 비활성화(KeyTyper 와 동일 동작).
 	restoreHotkeys := disableAccessibilityHotkeys()

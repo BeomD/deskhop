@@ -43,30 +43,7 @@ import (
 	"KeyTyper/internal/writer"
 )
 
-// -----------------------------------------------------------------------------
-//  포트 어댑터
-//
-//  KeyTyper.go 의 cdcPort 는 메서드가 소문자(write/read/close)라서
-//  writer.Port 인터페이스(Write/Read)를 만족하지 않는다. 얇은 래퍼로 연결한다.
-// -----------------------------------------------------------------------------
-
-type writerPort struct {
-	p *cdcPort
-}
-
-func (w writerPort) Write(b []byte) error {
-	if len(b) == 0 {
-		return nil
-	}
-	return w.p.write(b)
-}
-
-func (w writerPort) Read(b []byte) (int, error) {
-	if len(b) == 0 {
-		return 0, nil
-	}
-	return w.p.read(b)
-}
+// 포트 어댑터(writerPort)는 Transfer 빌드와 공유하므로 port_writer.go 에 있다.
 
 // -----------------------------------------------------------------------------
 //  상태

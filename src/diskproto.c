@@ -40,15 +40,34 @@
  *  Tunables
  * ========================================================================== */
 
-#define DP_IN_RING  1024u /* CDC -> core 1 */
+#define DP_IN_RING  8192u /* CDC -> core 1 */
 #define DP_OUT_RING 512u  /* core 1 -> CDC */
 
 /* Bytes parsed per dp_task() call. Bounds how long the core-1 KVM tasks can
    be starved by a disk write burst (a 4 KB FatFs write is ~1-2 ms). */
 #define DP_TASK_BUDGET 8192u
 
-/* Payload staging buffer for DATA frames. */
-#define DP_STAGE 256u
+/* Payload staging buffer for DATA frames.
+
+   This is the single most important number in the Writer data path, and it used
+to be 256 -- which is *smaller than one sector*. FatFs calls disk_write() once
+per sector when it has to touch the cache, and the MSC/BOT transport pays a full
+CBW -> data -> CSW round trip for every disk_write() call, so a 256-byte stage
+meant one round trip per 512 bytes: 0.15~0.6 MB/s no matter how fast the USB
+bus was.
+
+   f_write() only takes the direct multi-sector path (`cc = btw / 512`, handed
+straight to disk_write() with count = cc) when the write is sector aligned and
+at least one sector long. An 8 KB stage is sector aligned and yields cc = 16, so
+the same amount of data costs 16x fewer round trips. It must stay a multiple of
+the sector size (512) for that alignment to hold across flushes. */
+#define DP_STAGE 8192u
+
+/* The multi-sector fast path in f_write() is only taken while fptr stays sector
+aligned, and fptr only stays aligned if every flush is a whole number of
+sectors. Catch a future "let's make the stage smaller/odd" edit here instead of
+silently landing back at one round trip per 512 bytes. */
+_Static_assert((DP_STAGE % 512u) == 0, "DP_STAGE must be a multiple of 512 (sector size)");
 
 /* Rough spin budget (~ a few ms) before a reply is dropped when the host is
    not reading its CDC port. */

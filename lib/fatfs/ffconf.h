@@ -28,7 +28,12 @@
 #define FF_USE_FIND     0 /* f_findfirst/f_findnext not needed     */
 #define FF_USE_MKFS     0 /* no formatting from the device         */
 #define FF_USE_FASTSEEK 0 /* no cluster link map cache (saves RAM) */
-#define FF_USE_EXPAND   0 /* no f_expand() pre-allocation          */
+#define FF_USE_EXPAND   1 /* f_expand(): pre-allocate the cluster chain.
+                             Writer knows the final size up front, so the whole
+                             file can be laid out contiguously in one go. Without
+                             it every cluster boundary costs a FAT sector read +
+                             write in between the data, which is exactly the
+                             round trip we are trying to amortise. */
 #define FF_USE_CHMOD    0 /* no attribute/time changes             */
 #define FF_USE_LABEL    1 /* f_getlabel() -- volume name in STAT   */
 #define FF_USE_FORWARD  0 /* no f_forward()                        */

@@ -25,6 +25,42 @@ Writer 는 **보드에 꽂은 USB 플래시(메모리 스틱)** 에 바로 기�
 | 미러 모드와 동시 사용 | 해당 없음 | **불가** (아래 참고) |
 | 재개(resume) | 자체 메타 파일 | 파일 길이 + CRC(세션 기준) |
 
+## 전송 속도 — 왜 0.3 MB/s 였고 무엇을 고쳤나
+
+Writer 의 느린 속도는 USB 대역폭이 아니라 **왕복 횟수** 문제였습니다.
+
+MSC(BOT)는 `CBW(31 B) → 데이터 → CSW(13 B)` 를 **한 번에 하나씩** 처리하므로,
+`disk_write()` 호출 1회마다 왕복 1회를 냅니다. 그런데 기존 펌웨어는
+`DP_STAGE`(DATA 프레임 스테이징 버퍼)가 **256 B** 였습니다 → 한 섹터(512 B)보다도
+작아서 FatFs 가 섹터 하나마다 `disk_write()` 를 부르고, 결과적으로 **512 B당 왕복 1회**.
+
+`f_write()` 는 쓰기가 **섹터 정렬 + 1섹터 이상**일 때만 직접 다중섹터 경로
+(`cc = btw / 512` → `disk_write(count = cc)`)를 탑니다. 256 B 로는 절대 그 경로에
+들어갈 수 없었습니다.
+
+| 항목 | 이전 | 지금 |
+|---|---|---|
+| `DP_STAGE` (`src/diskproto.c`) | 256 B | **8192 B** (= 16 섹터) |
+| `DP_IN_RING` (`src/diskproto.c`) | 1024 B | **8192 B** |
+| `FF_USE_EXPAND` (`lib/fatfs/ffconf.h`) | 0 | **1** (`f_expand()` 로 파일 전체 선할당) |
+| 왕복 빈도 | 512 B 당 1회 | **8 KB 당 1회** (16배 감소) |
+| 기대 실효 | 0.3~0.6 MB/s | **0.85~0.95 MB/s** |
+
+보조 두 가지:
+
+- **`f_expand()`** — 호스트가 `OPEN` 에서 최종 크기를 알려주므로, 파일의 클러스터
+  체인을 시작 전에 통째로 할당합니다. 이게 없으면 클러스터 경계마다 FAT 섹터
+  읽기/쓰기가 데이터 사이에 끼어들어 왕복을 다시 늘립니다.
+  선할당으로 파일 크기가 미리 커지므로, `close`/`abort` 에서 **실제로 받은 바이트까지
+  `f_truncate()`** 합니다(안 하면 resume 이 없는 꼬리를 건너뜁니다).
+- **`DP_IN_RING` 8 KB** — 스틱이 수 ms 막히는 동안 CDC 쪽이 즉시 막히지 않게 합니다.
+
+> `DP_STAGE` 는 반드시 **512 의 배수**여야 합니다. 아니면 섹터 정렬이 깨져
+> 조용히 512 B당 왕복으로 되돌아갑니다. `_Static_assert` 로 막아 두었습니다.
+
+**와이어 포맷은 그대로입니다.** 위 변경은 전부 보드 내부 사정이라
+`Writer.exe` / Go 클라이언트는 다시 빌드하지 않아도 됩니다(펌웨어만 재플래시).
+
 ## 구성 요소
 
 | 파일 | 설명 |
@@ -58,12 +94,14 @@ cmake --build build -j
 
 - `DH_USB_DISK=ON` 이면 `src/usb_disk.c`, `src/diskproto.c`, `lib/fatfs` 가
   자동으로 빌드에 들어갑니다.
-- 현재 빌드 실측치(exFAT 포함): **FLASH 188 KB 영역 중 약 105 KB 사용(여유 ~83 KB)
-  / RAM 188636 B (71.96 %)**. FLASH 영역은 `misc/memory_map.ld` 의 `__FLASH_LEN`
-  (=188k)이고 그 뒤에 64 KB disk image·metadata 가 이어집니다.
-  RAM 여유가 빠듯하므로 버퍼를 늘릴 때는 `DP_IN_RING`/`DP_OUT_RING`
+- 현재 빌드 실측치(exFAT + 8 KB 스테이징 기준): **FLASH 약 107 KB 사용(여유 ~81 KB)
+  / RAM 224764 B (85.74 %, 여유 ~37 KB)**. FLASH 영역은 `misc/memory_map.ld` 의
+  `__FLASH_LEN`(=188k)이고 그 뒤에 64 KB disk image·metadata 가 이어집니다.
+  (링커가 188 KB 를 100 % 로 찍는 것은 뒤쪽 `.pad` 가 disk image 경계까지
+  채우기 때문이고, 실제 코드는 `__flash_binary_end` 기준 107 KB 입니다.)
+  RAM 여유가 빠듯하므로 버퍼를 늘릴 때는 `DP_STAGE`/`DP_IN_RING`/`DP_OUT_RING`
   (`src/diskproto.c`)과 `lib/fatfs/ffconf.h` 의 `FF_MAX_SS` 를 먼저 확인하세요.
-  exFAT 을 빼면(`-DDH_DISK_EXFAT=OFF`) RAM 이 180812 B (68.97 %)로 돌아갑니다.
+  exFAT 을 빼면(`-DDH_DISK_EXFAT=OFF`) RAM 이 약 15 KB 줄어듭니다.
 
 ### 벤더링 주의 — `msc_host.c/.h`
 
@@ -206,6 +244,12 @@ Writer.exe writer eject -port COM7
 디스크 세션은 같은 CDC 포트를 터널 릴레이와 공유합니다. 보드가 미러 모드
 (키보드/마우스 미러링)로 동작 중이면 Writer 세션이 끊깁니다. 파일을 옮길
 때는 미러 모드를 끄세요.
+
+> **Writer 전용 보드로 쓴다면 이 제약은 그냥 사라집니다.** 애초에 키보드/마우스를
+> 미러링하지 않으면 터널 릴레이가 CDC 포트를 잡고 있을 이유가 없으므로,
+> `tunnel.c` 의 디스크/터널 모드 분기(`DISK_IDLE_RELEASE_US` 로 터널로 복귀하는
+> 부분)도 의미가 없어집니다. Writer 를 DeskHop 의 부가 기능이 아니라
+> **단독 'USB 드롭박스' 펌웨어**로 쓸 때는 이쪽이 오히려 정상형입니다.
 
 ### 3. 이어받기(resume)의 CRC 는 "세션 바이트"만 검사합니다
 

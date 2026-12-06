@@ -68,6 +68,21 @@ static uint8_t msc_lun;
 static uint32_t msc_block_count; /* in 512-byte units */
 static uint32_t msc_block_size;
 
+/* f_expand() bookkeeping.
+
+   The host always announces the final size in OPEN, so the file can be laid out
+   as one contiguous cluster chain before a single byte arrives. That removes the
+   FAT read/modify/write that otherwise lands between two data bursts at every
+   cluster boundary.
+
+   The catch: a file that was pre-allocated to expect_size has that size from the
+   moment it is created, so an aborted session would leave a file claiming bytes
+   it never held -- and the host's resume path (which trusts f_size()) would then
+   skip the entire missing tail. exp_written is the only trustworthy count, so
+   the file is cut back to it on close/abort. */
+static uint32_t exp_size;    /* 0 = no pre-allocation was done */
+static uint32_t exp_written; /* bytes accepted since open       */
+
 static uint64_t last_mount_try_us;
 
 /* Set by the TinyUSB umount callback, consumed by usb_disk_poll().
@@ -546,6 +561,10 @@ dh_disk_status_t usb_disk_open(const char *path, uint32_t expect_size, bool allo
                 if (f_lseek(&fp, size) == FR_OK) {
                     file_open   = true;
                     *resume_off = (uint32_t) size;
+                    /* Appending to a chain that already exists, and the final
+                       size is unknown until the tail arrives: no f_expand(). */
+                    exp_size    = 0;
+                    exp_written = 0;
                     return DH_DISK_OK;
                 }
                 f_close(&fp);
@@ -557,9 +576,37 @@ dh_disk_status_t usb_disk_open(const char *path, uint32_t expect_size, bool allo
     if (fr != FR_OK)
         return map_fresult(fr);
 
-    file_open = true;
+    file_open   = true;
+    exp_size    = 0;
+    exp_written = 0;
+
+#if FF_USE_EXPAND
+    /* Lay the whole file out now (opt = 1: allocate, do not zero-fill). On a
+       full volume this fails and the transfer simply runs unexpanded -- slower,
+       but it still either fits or reports NO_SPACE when the chain runs dry. */
+    if (expect_size > 0 && f_expand(&fp, (FSIZE_t) expect_size, 1) == FR_OK)
+        exp_size = expect_size;
+#endif
+
     return DH_DISK_OK;
 }
+
+#if FF_USE_EXPAND
+/* Cut a pre-allocated file back to the bytes that actually arrived. Needs a
+   plain f_lseek()/f_truncate() pair on the same FIL, so it must run before
+   f_close(). */
+static void shrink_to_written(void) {
+    if (exp_size == 0 || exp_written >= exp_size)
+        return;
+
+    if (f_lseek(&fp, (FSIZE_t) exp_written) == FR_OK)
+        (void) f_truncate(&fp);
+
+    exp_size = 0;
+}
+#else
+static void shrink_to_written(void) {}
+#endif
 
 dh_disk_status_t usb_disk_write(const uint8_t *buf, uint32_t len) {
     if (!file_open)
@@ -567,6 +614,8 @@ dh_disk_status_t usb_disk_write(const uint8_t *buf, uint32_t len) {
 
     UINT written = 0;
     FRESULT fr   = f_write(&fp, buf, len, &written);
+
+    exp_written += written;
 
     if (fr != FR_OK)
         return map_fresult(fr);
@@ -581,6 +630,8 @@ dh_disk_status_t usb_disk_write(const uint8_t *buf, uint32_t len) {
 dh_disk_status_t usb_disk_close(void) {
     if (!file_open)
         return DH_DISK_NOT_OPEN;
+
+    shrink_to_written();
 
     FRESULT sync_res  = f_sync(&fp);
     FRESULT close_res = f_close(&fp);
@@ -597,7 +648,9 @@ dh_disk_status_t usb_disk_abort(void) {
         return DH_DISK_NOT_OPEN;
 
     /* Deliberately no f_sync: keep whatever already hit the medium, so the
-       host can resume from the current size later. */
+       host can resume from the current size later. The size still has to be
+       truthful for that resume to work, hence the truncate. */
+    shrink_to_written();
     f_close(&fp);
     file_open = false;
     return DH_DISK_OK;

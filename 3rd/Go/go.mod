@@ -1,4 +1,4 @@
-module KeyTyper
+module deskhop/transfer
 
 go 1.21
 

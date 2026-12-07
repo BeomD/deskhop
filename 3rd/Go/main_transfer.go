@@ -40,15 +40,14 @@ func runTransfer() {
 		MinSize:  Size{720, 480},
 		Layout:   VBox{},
 		Children: []Widget{
-			Label{Text: "COM 포트 (DeskHop CDC 포트를 선택하세요):"},
+			Label{Text: "COM 포트 (DeskHop 보드를 자동 감지합니다 — 필요하면 직접 입력):"},
 			Composite{
 				Layout: HBox{},
 				Children: []Widget{
 					ComboBox{AssignTo: &u.portCombo, Editable: true, Model: []string{}, MinSize: Size{140, 0}},
 					PushButton{AssignTo: &u.refreshBtn, Text: "포트 새로고침", OnClicked: u.refreshPorts},
-					PushButton{AssignTo: &u.tunnelBtn, Text: "CDC 터널 연결", OnClicked: u.onTunnelConnect},
-					CheckBox{AssignTo: &u.waitPeer, Text: "연결 대기 (상대편을 기다림)", OnClicked: u.onWaitPeerToggle},
-					Label{AssignTo: &u.tunnelRole, Text: "역할: (미연결)"},
+					PushButton{AssignTo: &u.tunnelBtn, Text: "자동 연결 끄기", OnClicked: u.onTunnelConnect},
+					Label{AssignTo: &u.tunnelRole, Text: "역할: (연결 대기 중)"},
 				},
 			},
 
@@ -114,6 +113,9 @@ func runTransfer() {
 	u.refreshPorts()
 	u.queueRefresh()
 	u.saveDir.SetText(defaultSaveDir())
+
+	// 창이 뜨면 사람이 아무것도 누르지 않아도 터널을 자동으로 연다.
+	u.startAutoTunnel()
 
 	u.mw.Run()
 }

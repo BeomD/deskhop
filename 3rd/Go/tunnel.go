@@ -434,6 +434,10 @@ func (t *Tunnel) recvProgress(p Progress) {
 	}
 }
 
+// Done 은 세션이 닫힐 때(오류·장치 분리·수동 해제) 닫히는 채널을 돌려준다.
+// GUI 는 이 채널로 끊김을 감지해 자동 재연결을 건다.
+func (t *Tunnel) Done() <-chan struct{} { return t.closed }
+
 // Close 는 세션을 종료합니다.
 func (t *Tunnel) Close() {
 	t.closeOnce.Do(func() {
@@ -454,7 +458,7 @@ func (t *Tunnel) fail(err error) {
 	t.Close()
 }
 
-// Connect 는 HELLO 핸드셰이크를 수행합니다. 상대편이 조금 늦게 "연결"을 눌러도
+// Connect 는 HELLO 핸드셰이크를 수행합니다. 상대편이 조금 늦게 시작해도
 // 되도록, 정해진 시간 동안 HELLO 를 주기적으로 재전송하며 응답을 기다립니다.
 func (t *Tunnel) Connect() error {
 	return t.connect(20 * time.Second)
@@ -467,9 +471,22 @@ func (t *Tunnel) ConnectWait() error {
 }
 
 func (t *Tunnel) connect(total time.Duration) error {
-	// 초기에 촘촘히 재전송해 상대가 늦게 "연결"을 눌러도 빠르게 맞물리게 한다.
-	// (예전 1초 간격은 상대가 조금만 늦어도 체감 대기가 길었다.)
-	const retryEvery = 400 * time.Millisecond
+	// 초기에는 초밀하게 재전송해 상대가 늦게 떠도 빠르게 맞물리게 하고,
+	// 몇 초 지나도 상대가 없으면 간격을 늘린다(자동 연결로 상시 대기해도
+	// CDC 를 의미 없이 두드리지 않도록). 상대 HELLO 하나로 연결되므로
+	// 느린 간격이 핸드셰이크를 막지는 않는다.
+	const (
+		retryFast  = 400 * time.Millisecond
+		retrySlow  = 3 * time.Second
+		fastWindow = 25 // 이 횟수까지는 retryFast
+	)
+	next := func(n int) time.Duration {
+		if n < fastWindow {
+			return retryFast
+		}
+		return retrySlow
+	}
+	n := 0
 
 	var deadline time.Time
 	if total > 0 {
@@ -483,12 +500,14 @@ func (t *Tunnel) connect(total time.Duration) error {
 		}
 		if first {
 			if total > 0 {
-				t.log(fmt.Sprintf("HELLO 전송 — 상대편에서도 '연결'을 눌러주세요 (최대 %d초 대기)", int(total.Seconds())))
+				t.log(fmt.Sprintf("HELLO 전송 — 상대편 응답 대기 중 (최대 %d초)", int(total.Seconds())))
 			} else {
-				t.log("HELLO 전송 — 상대편이 연결하면 자동으로 이어집니다 (해제할 때까지 대기)")
+				t.log("HELLO 전송 — 상대편 Transfer 가 실행되면 자동으로 연결됩니다")
 			}
 			first = false
 		}
+		delay := next(n)
+		n++
 
 		select {
 		case <-t.helloAck:
@@ -497,9 +516,9 @@ func (t *Tunnel) connect(total time.Duration) error {
 			// 상대 HELLO 만 받아도 연결로 간주한다. 우리 HELLO_ACK 이 ARQ
 			// 재동기화 타이밍으로 유실돼도 핸드셰이크가 막히지 않는다.
 			return nil
-		case <-time.After(retryEvery):
+		case <-time.After(delay):
 			if total > 0 && time.Now().After(deadline) {
-				return errors.New("상대 보드 응답이 없습니다 (HELLO 타임아웃). 양쪽 모두 '연결'을 눌렀는지, 양쪽 펌웨어가 새 버전인지, 미러 모드가 꺼져 있는지 확인하세요")
+				return errors.New("상대 보드 응답이 없습니다 (HELLO 타임아웃). 상대편 Transfer 가 실행 중인지, 양쪽 펌웨어가 새 버전인지, 미러 모드가 꺼져 있는지 확인하세요")
 			}
 		case <-t.closed:
 			return errors.New("연결이 닫혔습니다")

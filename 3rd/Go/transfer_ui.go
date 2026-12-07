@@ -31,9 +31,14 @@ type transferUI struct {
 	connecting *Tunnel // 연결 시도 중인 인스턴스(해제 시 중단용), tunnelMu 로 보호
 	tunnelMu   sync.Mutex
 	tunnelBtn  *walk.PushButton
-	waitPeer   *walk.CheckBox
 	tunnelRole *walk.Label
 	tunnelBusy int32
+	// autoOn = 1 이면 자동 연결. 창이 뜨면 기본으로 켜지고, 사용자가 버튼으로 끌 때만 꺼진다.
+	autoOn int32
+	// missingLogged 는 "포트 없음" 로그를 한 번만 남기기 위한 플래그(UI 스레드 전용).
+	missingLogged bool
+	// lastOpenFail 은 포트 열기 실패 로그 스로틀(오픈 실패가 반복될 때 로그 홍수 방지).
+	lastOpenFail atomic.Int64
 
 	filePath *walk.LineEdit
 	saveDir  *walk.LineEdit
@@ -59,24 +64,27 @@ func (u *transferUI) log(s string) {
 	u.mw.Synchronize(func() { u.result.AppendText(s + "\r\n") })
 }
 
-// 시스템에 존재하는 COM 포트 목록을 콤보박스에 채운다. 기본 선택은 숫자가 가장
-// 큰 포트(예: COM1..COM7 -> COM7).
+// 시스템에 존재하는 COM 포트 목록을 콤보박스에 채운다. 기본 선택은 USB 열거에서
+// 찾은 DeskHop 보드 포트다(VID 0x2E8A). 못 찾으면 비워두고, 사용자가 직접
+// 고르거나 보드를 꽂으면 자동 연결이 그 포트를 잡아간다.
 func (u *transferUI) refreshPorts() {
 	ports := listComPorts()
 	u.portCombo.SetModel(ports)
 
-	bestIdx := -1
-	bestNum := -1
-	for i, p := range ports {
-		if n := comNumber(p); n > bestNum {
-			bestNum = n
-			bestIdx = i
+	cur := strings.TrimSpace(u.portCombo.Text())
+	if p, ok := findDeskHopPort(); ok {
+		u.portCombo.SetText(p)
+	} else if cur != "" {
+		found := false
+		for _, q := range ports {
+			if strings.EqualFold(q, cur) {
+				found = true
+				break
+			}
 		}
-	}
-	if bestIdx >= 0 {
-		u.portCombo.SetCurrentIndex(bestIdx)
-	} else if len(ports) > 0 && u.portCombo.Text() == "" {
-		u.portCombo.SetCurrentIndex(0)
+		if !found {
+			u.portCombo.SetText("")
+		}
 	}
 
 	u.log(fmt.Sprintf("COM 포트 %d개 감지: %s", len(ports), strings.Join(ports, ", ")))
@@ -167,31 +175,94 @@ func (u *transferUI) saveDirPath() string {
 
 // ---- 터널 연결 ----
 
-// CDC 터널 연결/해제 토글 (버튼). 연결되면 양방향 수신이 자동으로 동작한다.
-func (u *transferUI) onTunnelConnect() {
-	u.tunnelMu.Lock()
-	cur := u.tunnel
-	u.tunnelMu.Unlock()
+// 자동 연결: 창이 뜨면 사람이 아무것도 누르지 않아도 DeskHop CDC 포트를 찾아
+// 터널을 열고, 상대편이 나타날 때까지 HELLO 를 계속 보낸다. 상대도 이 프로그램을
+// 실행하면 그 순간 자동으로 맞물린다(양쪽이 대칭으로 HELLO 를 보내므로 순서 무관).
+// 버튼은 "자동 연결 끄기/켜기" 용도로만 남는다.
 
-	if cur != nil {
-		u.disconnectTunnel()
-		return
-	}
-	u.startTunnelConnect(false)
+// 자동 연결 재시도 간격. 포트가 없거나 장치가 뽑힌 뒤 다시 꽂히는 것을
+// 이 주기로 확인한다(사람이 새로고침을 누를 필요 없음).
+const autoRetryInterval = 700 * time.Millisecond
+
+// startAutoTunnel 은 자동 연결을 켜고 감시 고루틴을 띄운다. UI 스레드에서 호출한다.
+func (u *transferUI) startAutoTunnel() {
+	atomic.StoreInt32(&u.autoOn, 1)
+	u.tunnelBtn.SetText("자동 연결 끄기")
+	u.log("자동 연결: DeskHop CDC 포트를 찾는 중…")
+	go u.autoSupervisor()
 }
 
-// "연결 대기" 체크박스 토글.
-func (u *transferUI) onWaitPeerToggle() {
-	if u.waitPeer.Checked() {
-		u.startTunnelConnect(true)
+// autoSupervisor 는 주기적으로 UI 스레드에서 autoTick 을 돌린다(위젯은 UI 스레드에서만).
+func (u *transferUI) autoSupervisor() {
+	for {
+		time.Sleep(autoRetryInterval)
+		u.mw.Synchronize(u.autoTick)
+	}
+}
+
+// autoTick 은 자동 연결 점검 1회. UI 스레드에서 실행된다.
+func (u *transferUI) autoTick() {
+	if atomic.LoadInt32(&u.autoOn) == 0 {
 		return
 	}
 	u.tunnelMu.Lock()
-	active := u.tunnel != nil || u.connecting != nil
+	busy := u.tunnel != nil || u.connecting != nil
 	u.tunnelMu.Unlock()
-	if active {
-		u.disconnectTunnel()
+	if busy {
+		return
 	}
+
+	port := u.autoPort()
+	if port == "" {
+		if !u.missingLogged {
+			u.log("DeskHop CDC 포트를 찾을 수 없습니다 — 보드 연결을 기다리는 중입니다.")
+			u.missingLogged = true
+		}
+		return
+	}
+	u.missingLogged = false
+	u.startTunnelConnect(port)
+}
+
+// autoPort 는 자동 연결에 쓸 COM 포트를 정한다. 콤보에 사람이 골라둔(또는 지난번에
+// 잡아둔) 포트가 지금도 있으면 그것을 쓰고, 아니면 USB 열거에서 DeskHop 를 찾는다.
+func (u *transferUI) autoPort() string {
+	ports := listComPorts()
+	if len(ports) == 0 {
+		return ""
+	}
+
+	if cur := strings.TrimSpace(u.portCombo.Text()); cur != "" {
+		for _, p := range ports {
+			if strings.EqualFold(p, cur) {
+				return p
+			}
+		}
+	}
+
+	if p, ok := findDeskHopPort(); ok {
+		for _, q := range ports {
+			if strings.EqualFold(q, p) {
+				u.portCombo.SetText(q)
+				return q
+			}
+		}
+	}
+	return ""
+}
+
+// 버튼: 자동 연결을 끄거나 다시 켠다(연결 자체는 기본값으로 자동).
+func (u *transferUI) onTunnelConnect() {
+	if atomic.LoadInt32(&u.autoOn) != 0 {
+		atomic.StoreInt32(&u.autoOn, 0)
+		u.disconnectTunnel()
+		u.tunnelBtn.SetText("자동 연결 켜기")
+		u.log("자동 연결을 껐습니다. (다시 켜면 자동으로 연결됩니다)")
+		return
+	}
+	atomic.StoreInt32(&u.autoOn, 1)
+	u.tunnelBtn.SetText("자동 연결 끄기")
+	u.log("자동 연결을 켰습니다 — DeskHop CDC 포트를 찾는 중입니다.")
 }
 
 // 연결 해제: 연결 중/시도 중인 인스턴스를 모두 닫고 UI 상태를 되돌린다.
@@ -211,9 +282,11 @@ func (u *transferUI) disconnectTunnel() {
 	}
 
 	u.mw.Synchronize(func() {
-		u.tunnelBtn.SetText("CDC 터널 연결")
-		u.waitPeer.SetChecked(false)
 		u.tunnelRole.SetText("역할: (미연결)")
+		u.sendBar.SetValue(0)
+		u.recvBar.SetValue(0)
+		u.sendInfo.SetText("")
+		u.recvInfo.SetText("")
 	})
 	u.log("CDC 터널 연결을 해제했습니다.")
 }
@@ -243,57 +316,46 @@ func (u *transferUI) watchRoles(t *Tunnel) {
 	}
 }
 
-// wait=true 이면 상대편을 무기한 기다리는 "연결 대기" 모드로 시도한다.
-func (u *transferUI) startTunnelConnect(wait bool) {
-	port := strings.TrimSpace(u.portCombo.Text())
+// startTunnelConnect 는 포트를 열고 상대편이 나타날 때까지(무기한) HELLO 를
+// 보내는 세션을 시작한다. 실제 연결은 백그라운드 고루틴에서 진행된다.
+// 반환값 false 는 "이미 연결/전송 중" 또는 빈 포트.
+func (u *transferUI) startTunnelConnect(port string) bool {
+	port = strings.TrimSpace(port)
 	if port == "" {
-		u.log("COM 포트를 선택하세요. (DeskHop CDC 포트)")
-		u.mw.Synchronize(func() { u.waitPeer.SetChecked(false) })
-		return
+		return false
+	}
+	if !atomic.CompareAndSwapInt32(&u.tunnelBusy, 0, 1) {
+		return false
 	}
 	saveDir := u.saveDirPath()
-
-	// 연결 시도 중복 방지. 핸드셰이크는 오래 걸릴 수 있어 UI 스레드를 붙잡지 않도록.
-	if !atomic.CompareAndSwapInt32(&u.tunnelBusy, 0, 1) {
-		u.log("이미 연결 중이거나 전송 중입니다.")
-		if wait {
-			u.mw.Synchronize(func() { u.waitPeer.SetChecked(false) })
-		}
-		return
-	}
-	u.tunnelBtn.SetEnabled(false)
-	if wait {
-		u.log("연결 대기 시작: " + port + " — 상대편에서도 연결하면 자동으로 이어집니다. (해제할 때까지 대기)")
-	} else {
-		u.log("CDC 터널 연결 시도: " + port + " (상대편에서도 'CDC 터널 연결'을 눌러주세요)")
-	}
+	u.log("CDC 터널 연결 시도: " + port + " — 상대편 Transfer 가 실행되면 자동으로 이어집니다.")
 
 	recvProg := func(p Progress) {
 		u.updateProgress(u.recvBar, u.recvInfo, p, &u.recvLast)
 	}
 
 	go func() {
-		defer u.mw.Synchronize(func() { u.tunnelBtn.SetEnabled(true) })
 		defer atomic.StoreInt32(&u.tunnelBusy, 0)
 
 		nt, err := NewTunnel(port, saveDir, u.log, recvProg)
 		if err != nil {
-			u.log("터널 열기 실패: " + err.Error())
-			u.mw.Synchronize(func() { u.waitPeer.SetChecked(false) })
+			// 포트가 다른 프로그램에 잡혀 있거나 아직 열거 전이면 700ms 뒤 재시도된다.
+			// 로그가 홍수나지 않도록 5초에 한 번만 남긴다.
+			now := time.Now().UnixNano()
+			if last := u.lastOpenFail.Load(); last == 0 || now-last > int64(5*time.Second) {
+				u.lastOpenFail.Store(now)
+				u.log("터널 열기 실패: " + err.Error() + " — 잠시 후 자동으로 다시 시도합니다.")
+			}
 			return
 		}
+		u.lastOpenFail.Store(0)
 
-		// 연결 시도 중에도 "해제"가 가능하도록 등록해 둔다.
+		// 연결 시도 중에도 해제가 가능하도록 등록해 둔다.
 		u.tunnelMu.Lock()
 		u.connecting = nt
 		u.tunnelMu.Unlock()
 
-		var cerr error
-		if wait {
-			cerr = nt.ConnectWait()
-		} else {
-			cerr = nt.Connect()
-		}
+		cerr := nt.ConnectWait()
 
 		u.tunnelMu.Lock()
 		u.connecting = nil
@@ -304,14 +366,14 @@ func (u *transferUI) startTunnelConnect(wait bool) {
 
 		if cerr != nil {
 			nt.Close()
-			u.log("터널 연결 실패: " + cerr.Error())
-			u.mw.Synchronize(func() { u.waitPeer.SetChecked(false) })
+			// 사용자가 자동 연결을 끈 경우(수동 해제)는 오류가 아니므로 조용히 넘어간다.
+			if atomic.LoadInt32(&u.autoOn) != 0 {
+				u.log("터널 연결 실패: " + cerr.Error())
+			}
 			return
 		}
 
 		u.mw.Synchronize(func() {
-			u.tunnelBtn.SetText("CDC 터널 해제")
-			u.waitPeer.SetChecked(true)
 			u.sendBar.SetValue(0)
 			u.recvBar.SetValue(0)
 			u.sendInfo.SetText("")
@@ -323,7 +385,31 @@ func (u *transferUI) startTunnelConnect(wait bool) {
 		}
 		u.updateRoleLabel(nt)
 		go u.watchRoles(nt)
+		go u.watchTunnel(nt)
 	}()
+	return true
+}
+
+// watchTunnel 은 세션이 끊길 때(장치 분리·오류·수동 해제) 상태를 되돌리고,
+// 자동 연결이 켜져 있으면 다시 포트를 찾아 재연결하게 둔다.
+func (u *transferUI) watchTunnel(t *Tunnel) {
+	<-t.Done()
+
+	u.tunnelMu.Lock()
+	wasCurrent := u.tunnel == t
+	if wasCurrent {
+		u.tunnel = nil
+	}
+	u.tunnelMu.Unlock()
+
+	u.mw.Synchronize(func() {
+		u.recvBar.SetValue(0)
+		u.recvInfo.SetText("")
+		u.tunnelRole.SetText("역할: (미연결)")
+	})
+	if wasCurrent && atomic.LoadInt32(&u.autoOn) != 0 {
+		u.log("CDC 연결이 끊겼습니다 — 자동으로 다시 연결합니다 (포트를 다시 찾는 중)")
+	}
 }
 
 // ---- 취소 채널 관리 ----
@@ -394,7 +480,7 @@ func (u *transferUI) onQueueSend() {
 	t := u.tunnel
 	u.tunnelMu.Unlock()
 	if t == nil {
-		u.log("먼저 'CDC 터널 연결'을 누르세요.")
+		u.log("터널이 아직 연결되지 않았습니다 — 상대편 Transfer 실행을 기다리는 중입니다.")
 		return
 	}
 	if len(u.queue) == 0 {
@@ -459,7 +545,7 @@ func (u *transferUI) onTunnelSendFile() {
 	u.tunnelMu.Unlock()
 
 	if t == nil {
-		u.log("먼저 'CDC 터널 연결'을 누르세요.")
+		u.log("터널이 아직 연결되지 않았습니다 — 상대편 Transfer 실행을 기다리는 중입니다.")
 		return
 	}
 	path := strings.TrimSpace(u.filePath.Text())

@@ -13,7 +13,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -30,9 +29,11 @@ var (
 	procGetCommState       = kernel32.NewProc("GetCommState")
 	procSetCommState       = kernel32.NewProc("SetCommState")
 
-	procRegOpenKeyExW = advapi32.NewProc("RegOpenKeyExW")
-	procRegEnumValueW = advapi32.NewProc("RegEnumValueW")
-	procRegCloseKey   = advapi32.NewProc("RegCloseKey")
+	procRegOpenKeyExW    = advapi32.NewProc("RegOpenKeyExW")
+	procRegEnumValueW    = advapi32.NewProc("RegEnumValueW")
+	procRegEnumKeyExW    = advapi32.NewProc("RegEnumKeyExW")
+	procRegQueryValueExW = advapi32.NewProc("RegQueryValueExW")
+	procRegCloseKey      = advapi32.NewProc("RegCloseKey")
 )
 
 // Windows 레지스트리 SERIALCOMM 에서 COM 포트 목록을 읽어온다.
@@ -76,13 +77,126 @@ func listComPorts() []string {
 	return ports
 }
 
-// COM 포트 이름에서 숫자만 뽑아낸다. "COM7" -> 7, 파싱 실패 시 -1.
-func comNumber(name string) int {
-	n := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(name)), "COM")
-	if v, err := strconv.Atoi(n); err == nil {
-		return v
+// ---- DeskHop CDC 포트 자동 감지 ----
+//
+// COM 번호는 꽂을 때마다 바뀔 수 있고(다른 USB 시리얼 장치도 함께 잡힌다),
+// 사람이 매번 고르게 하는 대신 USB 열거 레지스트리에서 VID/PID 로 찾는다.
+// DeskHop 펌웨어의 CDC 는 Raspberry Pi(Pico) VID 0x2E8A + PID 0x107C 이다
+// (src/usb_descriptors.c: DEVICE_DESCRIPTOR(0x2e8a, 0x107c)).
+const (
+	deskhopUsbVid = "VID_2E8A"
+	deskhopUsbPid = "PID_107C"
+)
+
+// openRegKey 는 HKLM 아래 경로를 읽기 전용으로 연다.
+func openRegKey(path string) (syscall.Handle, bool) {
+	const (
+		hkeyLocalMachine = 0x80000002
+		keyRead          = 0x20019
+	)
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, false
 	}
-	return -1
+	var h syscall.Handle
+	if ret, _, _ := procRegOpenKeyExW.Call(hkeyLocalMachine,
+		uintptr(unsafe.Pointer(p)), 0, keyRead,
+		uintptr(unsafe.Pointer(&h))); ret != 0 {
+		return 0, false
+	}
+	return h, true
+}
+
+// regSubKeys 는 키의 하위 키 이름 목록을 돌려준다.
+func regSubKeys(h syscall.Handle) []string {
+	var out []string
+	var nameBuf [256]uint16
+	for i := uint32(0); ; i++ {
+		n := uint32(len(nameBuf))
+		ret, _, _ := procRegEnumKeyExW.Call(uintptr(h), uintptr(i),
+			uintptr(unsafe.Pointer(&nameBuf[0])), uintptr(unsafe.Pointer(&n)),
+			0, 0, 0, 0)
+		if ret != 0 {
+			break // ERROR_NO_MORE_ITEMS
+		}
+		out = append(out, syscall.UTF16ToString(nameBuf[:n]))
+	}
+	return out
+}
+
+// regStringValue 는 키의 문자열 값을 읽는다. 없으면 "".
+func regStringValue(h syscall.Handle, name string) string {
+	vn, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return ""
+	}
+	const regSZ = 1
+	var buf [256]uint16
+	sz := uint32(len(buf) * 2)
+	var typ uint32
+	ret, _, _ := procRegQueryValueExW.Call(uintptr(h),
+		uintptr(unsafe.Pointer(vn)), 0, uintptr(unsafe.Pointer(&typ)),
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&sz)))
+	if ret != 0 || typ != regSZ {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:])
+}
+
+// findDeskHopPort 는 지금 연결된 DeskHop 보드의 CDC COM 포트 이름을 찾는다.
+// 1순위는 VID_2E8A&PID_107C, 2순위는 같은 VID 의 다른 PID(펌웨어 PID 변경 대비).
+// 못 찾으면 ok=false.
+func findDeskHopPort() (string, bool) {
+	const usbEnum = `SYSTEM\CurrentControlSet\Enum\USB`
+
+	root, ok := openRegKey(usbEnum)
+	if !ok {
+		return "", false
+	}
+	defer procRegCloseKey.Call(uintptr(root))
+
+	// 인터페이스(복합 장치) 키까지 훑는다: VID_2E8A&PID_107C&MI_02 같은 이름.
+	fallback := ""
+	for _, dev := range regSubKeys(root) {
+		u := strings.ToUpper(dev)
+		if !strings.HasPrefix(u, deskhopUsbVid) {
+			continue
+		}
+		isDeskhopPid := strings.Contains(u, deskhopUsbPid)
+
+		devKey, ok := openRegKey(usbEnum + `\` + dev)
+		if !ok {
+			continue
+		}
+		for _, inst := range regSubKeys(devKey) {
+			for _, path := range []string{
+				usbEnum + `\` + dev + `\` + inst + `\Device Parameters`,
+				usbEnum + `\` + dev + `\` + inst,
+			} {
+				h, ok := openRegKey(path)
+				if !ok {
+					continue
+				}
+				port := regStringValue(h, "PortName")
+				procRegCloseKey.Call(uintptr(h))
+				if port == "" {
+					continue
+				}
+				if isDeskhopPid {
+					procRegCloseKey.Call(uintptr(devKey))
+					return port, true
+				}
+				if fallback == "" {
+					fallback = port
+				}
+			}
+		}
+		procRegCloseKey.Call(uintptr(devKey))
+	}
+	if fallback != "" {
+		return fallback, true
+	}
+	return "", false
 }
 
 type cdcPort struct {
